@@ -2,3 +2,8 @@
 *.local.md
 .leak-denylist
 /.superpowers/
+__pycache__/
+result*
+*.sif
+*.tar.gz
+/e2e-work/
