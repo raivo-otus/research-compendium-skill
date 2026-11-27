@@ -1,0 +1,14 @@
+---
+title: "Explore the data"
+format: html
+---
+
+<!-- Notebooks start from the analysis-ready data in data/ (built by
+     data-raw/make_data.R) and never read the raw files. Quarto runs R from
+     this notebook's folder, so paths are built with here::here(), which
+     finds the project root from DESCRIPTION. -->
+
+```{r}
+dataset <- readRDS(here::here("data", "dataset.rds"))
+summary(dataset)
+```

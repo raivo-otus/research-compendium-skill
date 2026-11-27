@@ -1,0 +1,47 @@
+# Complete for every size and add-on, so growing the compendium never has
+# to edit it.
+
+# No data file is ever tracked, raw or derived: data can be large, licensed
+# or sensitive, and git history keeps it forever. data/ is rebuilt by the
+# scripts in data-raw/.
+/data/
+# Under data-raw/ only the scripts, the README and an optional checksum
+# manifest of the raw inputs are tracked.
+/data-raw/*
+!/data-raw/*.R
+!/data-raw/README.md
+!/data-raw/MANIFEST*
+
+# targets store (large): rebuilt by targets::tar_make().
+/_targets/
+
+# Site settings of the hpc add-on (account, paths); hpc/site.env.example is
+# the shared template.
+/hpc/site.env
+
+# Apptainer images and nix-build result links are build outputs. The result
+# rules are anchored so that a results/ folder stays tracked.
+*.sif
+/result
+/result-*
+
+# direnv cache, R session and editor files.
+/.direnv/
+.Rhistory
+.RData
+/.Rproj.user/
+
+# R CMD build and R CMD check output.
+*.Rcheck/
+*.tar.gz
+
+# Rendered output is disposable and can contain individual-level data;
+# results are shared through the manuscript or release assets instead.
+/analysis/*.html
+/analysis/*_files/
+/manuscript/*.html
+/manuscript/*.pdf
+/manuscript/*.docx
+/manuscript/*_files/
+**/_freeze/
+**/.quarto/

@@ -1,0 +1,21 @@
+# Files R CMD build leaves out when a medium or large compendium is checked as an R package.
+# Complete for every size, so growing never edits it. R reads every line as a regular expression,
+# comments too: keep comment lines free of brackets and backslashes.
+^data$
+^data-raw$
+^analysis$
+^manuscript$
+^hpc$
+^_targets$
+^_targets\.R$
+^_targets\.yaml$
+^default\.nix$
+^shell\.nix$
+^container\.nix$
+^\.envrc$
+^\.direnv$
+^\.github$
+^result(-.*)?$
+^CITATION\.cff$
+^\.zenodo\.json$
+^LICENSE\.md$

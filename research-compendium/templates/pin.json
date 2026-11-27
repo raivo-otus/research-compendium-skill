@@ -1,0 +1,7 @@
+{
+  "rev": "b79fb186802610f5363769394ba4a4b921ea15c9",
+  "sha256": "0kjxyamahil15970njldqzvv6n6nh4p5qnrhxjlmnfif29h20494",
+  "branch": "nixpkgs-26.05-darwin",
+  "date": "2026-11-24",
+  "note": "Head of the branch on 2026-11-27. Every 26.05 commit pairs Quarto 1.9.37 with pandoc 3.7.0.2, which fails HTML renders (nixpkgs issue 519484, fixed on master by PR 569134, not backported). templates/small/default.nix carries that fix as the quartoPandocFix overlay; remove it when the pin moves to 26.11 or later."
+}

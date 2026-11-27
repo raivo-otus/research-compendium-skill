@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-_PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
-_ONLY_PLACEHOLDER = re.compile(r"^\s*\{\{([a-z_]+)\}\}\s*$")
+# Names start with a lower-case letter or `_` and may contain digits
+# (`nixpkgs_sha256`); `{{< ... >}}` (Quarto) and `${...}` (Nix) never match.
+_PLACEHOLDER = re.compile(r"\{\{([a-z_][a-z0-9_]*)\}\}")
+_ONLY_PLACEHOLDER = re.compile(r"^\s*\{\{([a-z_][a-z0-9_]*)\}\}\s*$")
 
 
 class UnknownPlaceholder(KeyError):

@@ -1,0 +1,4 @@
+# Optional: with direnv installed, `direnv allow` once and the Nix shell
+# loads whenever you cd into this folder (and reloads when shell.nix or
+# default.nix change). Without direnv, run `nix-shell` instead.
+use nix

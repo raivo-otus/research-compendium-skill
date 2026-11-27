@@ -16,6 +16,11 @@ class RenderTextTest(unittest.TestCase):
     def test_render_replaces(self):
         self.assertEqual(render_text("Package: {{package}}", {"package": "abc"}), "Package: abc")
 
+    def test_placeholder_name_with_digits(self):
+        self.assertEqual(render_text("sha256 = \"{{nixpkgs_sha256}}\";", {"nixpkgs_sha256": "abc"}),
+                         "sha256 = \"abc\";")
+        self.assertEqual(render_text("A\n{{x2}}\nB\n", {"x2": ""}), "A\nB\n")
+
     def test_unknown_placeholder_raises(self):
         with self.assertRaises(UnknownPlaceholder) as cm:
             render_text("{{nope}}", {})
