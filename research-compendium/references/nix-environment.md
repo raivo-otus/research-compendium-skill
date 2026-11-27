@@ -218,10 +218,9 @@ macOS it evaluates, but the build has not been run yet.
 7. Commit with the date and the reason in the message ("Move nixpkgs pin to
    <branch> <date>: <reason>").
 
-The rix project's `rstats-on-nix` nixpkgs fork and its Cachix binary cache
-also exist (see rix's README for the substituter and key). They can be a
-source of pins with older R versions. The templates were verified only
-against upstream nixpkgs and cache.nixos.org.
+Other sources of pins, such as the rix project's `rstats-on-nix` nixpkgs
+fork and its binary cache, are not covered or tested by this skill. The
+templates were verified only against upstream nixpkgs and cache.nixos.org.
 
 ## A package broken on one platform
 
@@ -230,8 +229,11 @@ Never drop a package silently on one platform. In order of preference:
 2. a fix through the `rOverrides` overlay;
 3. as a last resort, add it outside the markers with
    `pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.rPackages.somepkg ]` and say
-   in the README which platform lacks it. The audit then reports it as
-   `PKG_MISSING_IN_NIX`, which keeps the gap visible.
+   in the README which platform lacks it. The audit then reports
+   `PKG_MISSING_IN_NIX` (an error) for it. That finding is the one accepted
+   exception: leave it, and do not move the name between the markers, which
+   would break the other platform's shell again (see
+   [auditing](auditing.md)).
 
 ## macOS notes
 

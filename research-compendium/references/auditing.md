@@ -275,6 +275,12 @@ the `rpkgs = ...;` binding (`inherit (... rPackages)`, a bare `inherit`, or
 **Fix:** add the name to `rpkgs` between the markers and re-enter the shell. A
 package nixpkgs lacks, or a patched one, goes into the package set through
 `rPackages.override` first ([Nix environment](nix-environment.md)).
+**Exception:** a package that is broken on one platform and that `default.nix`
+adds outside the markers for the other platform only, on purpose (the last
+resort in [Nix environment](nix-environment.md), "A package broken on one
+platform"), is still reported. Leave it, and keep the README note that says
+which platform lacks it. Moving the name between the markers would break the
+shell on that platform again.
 
 ### `PKG_MISSING_IN_DESCRIPTION` (warning)
 

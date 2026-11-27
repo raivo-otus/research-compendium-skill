@@ -75,9 +75,11 @@ computation fits a laptop. The size is recorded in DESCRIPTION as
    that does not need them. Propose growing when the signals above appear, and
    let the user decide.
 6. **`hpc` is for large compendia only.** For a cluster, grow to large first.
-7. **Ask before any data moves between machines.** The sync script leaves data
-   behind by default; the targets store holds data-derived values (see
-   [container and HPC](references/container-and-hpc.md)).
+7. **Ask before any data moves between machines.** `hpc/sync.sh pull` brings the
+   targets store back by default, and the store holds the data and everything
+   derived from it: ask first, and offer `pull --code-only`. `--with-data` and
+   `push --with-store` need the same question
+   ([container and HPC](references/container-and-hpc.md)).
 8. **Do not invent personal details.** Ask the user for the package name, title,
    author and e-mail, or read `git config user.name` and `user.email` and confirm.
    Confirm the size with the user before `adopt`.

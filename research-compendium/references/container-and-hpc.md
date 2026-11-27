@@ -120,6 +120,25 @@ large --addons hpc`) adds:
 Every script runs from the project root, and is written for bash 3.2 and
 later (macOS ships 3.2 as `/bin/bash`).
 
+### Apptainer is the common floor
+
+HPC sites differ in schedulers, modules, file systems and policies, but most
+can run an Apptainer image. That part is the same everywhere, and it is what
+this skill tests: the image built from `default.nix`, converted with
+`build_sif.sh`, run with `--cleanenv` and the binds of `compendium_binds`, and
+checked by `check_image.sh` (see the verification table below for how far
+each was run). Sites that still provide Singularity, Apptainer's predecessor,
+have not been tested.
+
+The SLURM scripts (`submit.sh`, `check.sbatch`, `pipeline.sbatch`) are a
+starting point for one common setup, not part of that floor. On another
+scheduler, or a site with other conventions, keep the image, `compendium_binds`,
+`--cleanenv` and `check_image.sh`, and adapt only the job scripts. What a job
+script must do: load the site's modules, run `check_image.sh` before the
+pipeline, then `apptainer run --cleanenv` with the binds, passing
+`COMPENDIUM_WORKERS` and `OMP_NUM_THREADS` so that workers x threads = the
+job's cores.
+
 ### Site profiles
 
 The profile is the only place for site-specific values. `#SBATCH` lines cannot
@@ -254,9 +273,10 @@ apptainer exec --cleanenv "${COMPENDIUM_BINDS[@]}" --pwd /work "$COMPENDIUM_SIF"
   and rendered output (`analysis/` and `manuscript/` html, pdf, docx,
   `*_files/`, `_freeze/`, `.quarto/`), which can show individual-level data.
 
-**The agent asks the user before any data moves**, and before using
-`--with-data` or `push --with-store`, and reminds them to check the data's
-access rules.
+**The agent asks the user before any data moves**: before a default `pull`
+(it brings the store, and the data in it, back; offer `pull --code-only`), and
+before using `--with-data` or `push --with-store`. It reminds them to check the
+data's access rules.
 
 ## What has and has not been verified
 

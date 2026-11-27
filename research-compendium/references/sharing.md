@@ -89,7 +89,9 @@ repository and an archived release, and cite it next to the paper.
 
 ## Checklist before sharing
 
-- [ ] `audit` shows no errors; data findings resolved and history clean.
+- [ ] `audit` shows no errors, except a `PKG_MISSING_IN_NIX` for a package
+      deliberately added for one platform only (see [auditing](auditing.md));
+      data findings resolved and history clean.
 - [ ] README: About, Data (source and access), Running and Citation are filled
       in; the README comments are replaced.
 - [ ] `data-raw/README.md` lists every raw input with source, access terms and

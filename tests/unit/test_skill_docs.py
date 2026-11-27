@@ -194,6 +194,43 @@ class ReferencesTest(unittest.TestCase):
         text = (REFS / "principles.md").read_text(encoding="utf-8")
         self.assertIn("10.1080/00031305.2017.1375986", text)
 
+    def test_default_pull_needs_asking(self):
+        # The default pull brings the store, which holds the data, back from
+        # the cluster: the ask-first rule must cover it and offer --code-only.
+        skill = SKILL_MD.read_text(encoding="utf-8")
+        rule = re.search(r"^7\. \*\*Ask before any data moves.*?(?=^8\. )", skill, re.M | re.S)
+        self.assertIsNotNone(rule)
+        self.assertIn("pull --code-only", rule.group(0))
+        hpc = (REFS / "container-and-hpc.md").read_text(encoding="utf-8")
+        ask = re.search(r"\*\*The agent asks the user before any data moves\*\*.*?\n\n", hpc, re.S)
+        self.assertIsNotNone(ask)
+        self.assertIn("default `pull`", ask.group(0))
+        self.assertIn("pull --code-only", ask.group(0))
+
+    def test_one_platform_exception_consistent(self):
+        # A package added outside the markers for one platform is an accepted
+        # PKG_MISSING_IN_NIX: auditing.md, nix-environment.md and the sharing
+        # checklist must all say so.
+        audit_doc = (REFS / "auditing.md").read_text(encoding="utf-8")
+        section = re.search(r"^### `PKG_MISSING_IN_NIX`.*?(?=^### )", audit_doc, re.M | re.S)
+        self.assertIsNotNone(section)
+        self.assertIn("one platform", section.group(0))
+        self.assertIn("(nix-environment.md)", section.group(0))
+        nix_doc = (REFS / "nix-environment.md").read_text(encoding="utf-8")
+        broken = re.search(r"^## A package broken on one platform.*?(?=^## )", nix_doc, re.M | re.S)
+        self.assertIsNotNone(broken)
+        self.assertIn("PKG_MISSING_IN_NIX", broken.group(0))
+        self.assertIn("(auditing.md)", broken.group(0))
+        sharing = (REFS / "sharing.md").read_text(encoding="utf-8")
+        checklist = re.search(r"- \[ \] `audit` shows no errors.*?(?=\n- \[ \])", sharing, re.S)
+        self.assertIsNotNone(checklist)
+        self.assertIn("PKG_MISSING_IN_NIX", checklist.group(0))
+
+    def test_apptainer_is_the_common_floor(self):
+        text = (REFS / "container-and-hpc.md").read_text(encoding="utf-8")
+        self.assertTrue("Apptainer is the common floor" in text,
+                        "container-and-hpc.md does not say Apptainer is the common floor")
+
     def test_harness_neutral(self):
         # Any Agent Skills harness can load the skill: the docs speak of "the
         # agent" and need no product-specific feature.
