@@ -59,7 +59,9 @@ def read_rpkgs(text: str) -> RPkgs:
     if span:
         return RPkgs(_names_in("\n".join(lines[span[0] + 1:span[1]])), True)
     names: List[str] = []
-    for m in _INHERIT_RPKGS.finditer(text):
+    # Drop comments first so a `;` inside one cannot end the block early.
+    uncommented = "\n".join(re.sub(r"(^|\s)#.*", "", ln) for ln in text.splitlines())
+    for m in _INHERIT_RPKGS.finditer(uncommented):
         for n in _names_in(m.group(1)):
             if n not in names:
                 names.append(n)

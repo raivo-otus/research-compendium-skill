@@ -54,6 +54,10 @@ class NixenvTest(unittest.TestCase):
         self.assertFalse(r.marked)
         self.assertEqual(r.names, ["vegan", "here", "knitr"])
 
+    def test_read_rpkgs_fallback_semicolon_in_comment(self):
+        text = "inherit (pkgs.rPackages)\n  # a; b\n  vegan\n  here\n  ;\n"
+        self.assertEqual(read_rpkgs(text).names, ["vegan", "here"])
+
     def test_add_rpkgs_sorted_and_idempotent(self):
         out = add_rpkgs(TEMPLATE, ["vegan", "Biostrings", "here"])
         self.assertEqual(read_rpkgs(out).names, ["Biostrings", "here", "knitr", "rmarkdown", "vegan"])
