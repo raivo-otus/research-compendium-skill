@@ -4,13 +4,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from compendium_lib import gitinfo, scaffold
-from compendium_lib.audit import FINDING_CODES, R_SHIPPED_PACKAGES, audit, infer_size
+from compendium_lib import audit as audit_mod
+from compendium_lib.audit import FINDING_CODES, R_BASE_PACKAGES, audit, infer_size
 from compendium_lib.description import SIZE_FIELD, add_packages, get_size, read_dcf
 from compendium_lib.grow import grow
 from compendium_lib.nixenv import add_rpkgs
@@ -70,6 +72,10 @@ def add_local_data(root: Path) -> None:
     (root / "data-raw" / "batch2" / "more.csv.gz").write_bytes(b"\x1f\x8b")
     if (root / "hpc").is_dir():
         (root / "hpc" / "site.env").write_text('SITE_ACCOUNT="project_0"\n')
+
+
+def r_cli_exit(root: Path) -> int:
+    return run_cli("audit", root, "--json").returncode
 
 
 def codes(report):
@@ -168,14 +174,12 @@ class FindingCodesTest(unittest.TestCase):
         asserted = set(re.findall(r'assertHas\([^"]*"([A-Z_]+)"', src))
         self.assertEqual(asserted, set(FINDING_CODES))
 
-    def test_shipped_packages_constant(self):
-        for name in ("stats", "utils", "methods", "tools", "grDevices", "graphics",
-                     "parallel", "grid", "splines", "stats4", "tcltk", "compiler", "base",
-                     "datasets", "Matrix", "MASS", "lattice", "nlme", "survival", "mgcv",
-                     "cluster", "boot", "class", "codetools", "foreign", "KernSmooth",
-                     "nnet", "rpart", "spatial"):
-            self.assertIn(name, R_SHIPPED_PACKAGES)
-        self.assertNotIn("vegan", R_SHIPPED_PACKAGES)
+    def test_base_packages_constant(self):
+        # R32: only base packages come with nixpkgs' R, which is built without
+        # the recommended ones.
+        self.assertEqual(R_BASE_PACKAGES, {
+            "stats", "utils", "methods", "tools", "grDevices", "graphics", "parallel",
+            "grid", "splines", "stats4", "tcltk", "compiler", "base", "datasets"})
 
 
 class CleanScaffoldTest(AuditTest):
@@ -313,6 +317,33 @@ class SizeTest(AuditTest):
         self.assertHas(report, "CONTAINER_MISSING")
         self.assertHas(report, "STORE_YAML_MISSING", path="_targets.yaml")
 
+    def test_description_not_utf8(self):
+        """Probe D: one finding says DESCRIPTION could not be read; no finding
+        rests on its contents."""
+        root = self.make("small")
+        desc = root / "DESCRIPTION"
+        desc.write_bytes(desc.read_bytes().replace(b"Jane", b"J\xe4ne"))
+        report = audit(root)
+        [f] = self.assertHas(report, "SIZE_MISSING_FILES", path="DESCRIPTION", count=1)
+        self.assertIn("could not be read", f.message)
+        self.assertIn("UTF-8", f.message)
+        self.assertEqual(report.size_source, "inferred")
+        for code in ("SIZE_UNDECLARED", "PKG_MISSING_IN_NIX", "PKG_MISSING_IN_DESCRIPTION"):
+            self.assertLacks(report, code)
+
+    def test_default_nix_unreadable(self):
+        root = self.make("small")
+        nix = root / "default.nix"
+        nix.chmod(0)
+        self.addCleanup(nix.chmod, 0o644)
+        if os.access(nix, os.R_OK):
+            self.skipTest("running as a user who can read any file")
+        report = audit(root)
+        [f] = self.assertHas(report, "ENV_DEFAULT_SHAPE", count=1)
+        self.assertIn("could not be read", f.message)
+        for code in ("ENV_NO_DEFAULT_NIX", "PKG_MISSING_IN_NIX", "PKG_MISSING_IN_DESCRIPTION"):
+            self.assertLacks(report, code)
+
     def test_missing_description(self):
         root = self.make("small", git_repo=False)
         (root / "DESCRIPTION").unlink()
@@ -356,6 +387,22 @@ class DataTest(AuditTest):
         for allowed in ("data-raw/make_data.R", "data-raw/README.md",
                         "data-raw/MANIFEST.sha256"):
             self.assertLacks(report, "DATA_TRACKED", path=allowed)
+
+    def test_placeholder_files_are_not_data(self):
+        """Probe K: .gitkeep, .keep and .gitignore keep a folder in git."""
+        root = self.make("small")
+        for rel in ("data/.gitkeep", "data/sub/.gitignore", "data-raw/.keep",
+                    "data-raw/raw/.gitkeep"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("")
+        git(root, "add", "-f", "data/.gitkeep", "data/sub/.gitignore", "data-raw/.keep",
+            "data-raw/raw/.gitkeep")
+        git(root, "commit", "-q", "-m", "keep folders")
+        report = audit(root)
+        self.assertLacks(report, "DATA_TRACKED")
+        git(root, "rm", "-q", "--cached", "data/.gitkeep")
+        git(root, "commit", "-q", "-m", "drop it")
+        self.assertLacks(audit(root), "DATA_IN_HISTORY")
 
     def test_many_tracked_files_are_capped(self):
         root = self.make("small")
@@ -401,6 +448,37 @@ class DataTest(AuditTest):
         self.assertEqual({f.path for f in report.findings if f.code == "GITIGNORE_DATA"},
                          {".gitignore"})
 
+    def test_rules_only_in_info_exclude_do_not_count(self):
+        """Probe I: the rules live only in .git/info/exclude, which is not shared."""
+        root = self.make("small")
+        (root / ".gitignore").write_text("/_targets/\n")
+        with (root / ".git" / "info" / "exclude").open("a") as fh:
+            fh.write("/data/\n/data-raw/*\n")
+        self.assertHas(audit(root), "GITIGNORE_DATA", count=2)
+        # The project's rules decide, wherever git found the deciding match.
+        (root / ".gitignore").write_text("/data/\n/data-raw/*\n!/data-raw/*.R\n")
+        self.assertLacks(audit(root), "GITIGNORE_DATA")
+
+    def test_gitignore_globs_follow_git_outside_git(self):
+        root = self.make("small", git_repo=False)
+        (root / ".gitignore").write_text("/data/**/*\n/data-raw/**\n!/data-raw/*.R\n")
+        self.assertLacks(audit(root), "GITIGNORE_DATA")
+        ignores = audit_mod._gitignore_ignores
+        cases = [
+            ("/data-raw/*.csv\n", "data-raw/sub/x.csv", False),  # * stays in one folder
+            ("/data-raw/*.csv\n", "data-raw/x.csv", True),
+            ("/data-raw/**/*.csv\n", "data-raw/x.csv", True),    # ** may be no folder
+            ("/data-raw/**/*.csv\n", "data-raw/a/b/x.csv", True),
+            ("**/x.csv\n", "data-raw/x.csv", True),
+            ("x.csv\n", "data-raw/deep/x.csv", True),            # no slash: any level
+            ("/da?a/\n", "data/x.rds", True),
+            ("/[cd]ata/\n", "data/x.rds", True),
+            ("/[!d]ata/\n", "data/x.rds", False),
+        ]
+        for rules, rel, expected in cases:
+            with self.subTest(rules=rules, rel=rel):
+                (root / ".gitignore").write_text(rules)
+                self.assertEqual(ignores(root, rel), expected)
     def test_gitignore_data_outside_git(self):
         root = self.make("small", git_repo=False)
         self.assertLacks(audit(root), "GITIGNORE_DATA")
@@ -447,6 +525,20 @@ class DataTest(AuditTest):
                              path="data-raw/clean_batch2.R", count=1)
         self.assertIn("only record", f.message)
         self.assertIn("git add", f.fix)
+
+    def test_lowercase_r_script(self):
+        """Probe E: a .r script has a clean state, and the hint says why it is
+        untracked."""
+        root = self.make("small")
+        (root / "data-raw" / "tidy.r").write_text("x <- 1\n")
+        [f] = self.assertHas(audit(root), "DATA_RAW_SCRIPT_UNTRACKED",
+                             path="data-raw/tidy.r", count=1)
+        self.assertIn("*.R", f.fix)
+        self.assertIn("rename", f.fix.lower())
+        git(root, "add", "-f", "data-raw/tidy.r")
+        report = audit(root)
+        self.assertLacks(report, "DATA_RAW_SCRIPT_UNTRACKED")
+        self.assertLacks(report, "DATA_TRACKED")
 
     def test_data_raw_scripts_ignored_with_the_data(self):
         root = self.make("small", git_repo=False)
@@ -499,19 +591,80 @@ class GitTest(AuditTest):
         self.assertIn("not found", f.message)
 
     def test_git_failure_is_reported_not_raised(self):
+        # One failing git command costs only the check that needs it, and is
+        # an error of that check, never NOT_GIT.
         root = self.make("small")
+        git(root, "add", "-f", "data-raw/counts.csv")
         with mock.patch.object(gitinfo, "files_in_history",
                                side_effect=gitinfo.GitError("git log failed: boom")):
             report = audit(root)
-        [f] = self.assertHas(report, "NOT_GIT", count=1)
+        self.assertLacks(report, "NOT_GIT")
+        [f] = self.assertHas(report, "DATA_IN_HISTORY", path=None, count=1)
         self.assertIn("boom", f.message)
-        self.assertLacks(report, "GITIGNORE_DATA")  # falls back to reading .gitignore
-        # git's own messages name the repository; a finding never does.
-        err = gitinfo.GitError("git log failed: fatal: unsafe repository '%s'" % root.resolve())
+        self.assertIn("not checked", f.message)
+        self.assertHas(report, "DATA_TRACKED", path="data-raw/counts.csv")
+        self.assertLacks(report, "GITIGNORE_DATA")
+        with mock.patch.object(gitinfo, "tracked_files",
+                               side_effect=gitinfo.GitError("git ls-files failed: bang")):
+            report = audit(root)
+        self.assertLacks(report, "NOT_GIT")
+        [f] = self.assertHas(report, "DATA_TRACKED", count=1)
+        self.assertIn("bang", f.message)
+        self.assertEqual(r_cli_exit(root), 1)
+
+    def test_unreadable_repository_is_an_error_not_not_git(self):
+        root = self.make("small")
+        err = gitinfo.GitError("git rev-parse failed: fatal: detected dubious ownership in "
+                               "repository at '%s'" % root.resolve())
+        with mock.patch.object(gitinfo, "is_git_repo", side_effect=err):
+            report = audit(root)
+        self.assertLacks(report, "NOT_GIT")
+        [f] = self.assertHas(report, "DATA_TRACKED", count=1)
+        self.assertIn("not checked", f.message)
+        self.assertLacks(report, "GITIGNORE_DATA")  # .gitignore is still read
+
+    def test_absolute_paths_are_redacted_from_git_errors(self):
+        outer = self.tmp / "outer"
+        root = outer / "project"
+        scaffold_into(root, "small")
+        commit_all(root)
+        err = gitinfo.GitError("git log failed: fatal: bad object in '%s/.git' for '%s' "
+                               "and /var/lib/other/place" % (outer.resolve(), root.resolve()))
         with mock.patch.object(gitinfo, "files_in_history", side_effect=err):
-            [f] = self.assertHas(audit(root), "NOT_GIT", count=1)
-        self.assertNotIn(str(self.tmp.resolve()), f.message)
-        self.assertNotIn(str(self.tmp), f.message)
+            [f] = self.assertHas(audit(root), "DATA_IN_HISTORY", count=1)
+        for leaked in (str(self.tmp.resolve()), str(self.tmp), "/var/lib"):
+            self.assertNotIn(leaked, f.message)
+        self.assertIn("<path>", f.message)
+
+    def test_symlinked_data_folder(self):
+        """Probe L: data/ is a link to storage elsewhere (common on clusters)."""
+        root = self.make("small")
+        store = self.tmp / "scratch-store"
+        store.mkdir()
+        (root / "data" / "dataset.rds").rename(store / "dataset.rds")
+        (root / "data").rmdir()
+        (root / "data").symlink_to(store)
+        git(root, "add", "-f", "data-raw/counts.csv")
+        report = audit(root)
+        self.assertLacks(report, "NOT_GIT")
+        self.assertHas(report, "DATA_TRACKED", path="data-raw/counts.csv")
+        # /data/ matches folders only, so the link is not ignored.
+        [f] = self.assertHas(report, "GITIGNORE_DATA", count=1)
+        self.assertIn("link", f.message)
+        self.assertIn("/data ", f.fix + " ")
+        self.assertEqual(r_cli_exit(root), 1)
+        # Committed by git add -A, the link itself is tracked.
+        commit_all(root)
+        self.assertHas(audit(root), "DATA_TRACKED", path="data")
+        # Outside git, the .gitignore reading agrees.
+        plain = self.make("small", name="plain", git_repo=False)
+        shutil.rmtree(plain / "data")
+        (plain / "data").symlink_to(store)
+        [f] = self.assertHas(audit(plain), "GITIGNORE_DATA", count=1)
+        self.assertIn("link", f.message)
+        with (plain / ".gitignore").open("a") as fh:
+            fh.write("/data\n")
+        self.assertLacks(audit(plain), "GITIGNORE_DATA")
 
     def test_compendium_in_a_subfolder_of_a_repo(self):
         outer = self.tmp / "outer"
@@ -620,16 +773,17 @@ class EnvTest(AuditTest):
         (root / ".Rprofile").write_text('source("renv/activate.R")\n')
         self.assertHas(audit(root), "ENV_RENV", path=".Rprofile")
 
-    def test_env_flake_only(self):
+    def test_flake_without_default_nix(self):
+        """Probe J (R34): flake.nix and the template shell.nix, no default.nix."""
         root = self.make("small")
         (root / "default.nix").unlink()
-        (root / "shell.nix").unlink()
         (root / "flake.nix").write_text("{ outputs = { self }: { }; }\n")
         report = audit(root)
-        self.assertHas(report, "ENV_FLAKE_ONLY", path="flake.nix", count=1)
-        # The flake is the root cause; ENV_FLAKE_ONLY says what to do about it.
-        self.assertLacks(report, "ENV_NO_DEFAULT_NIX")
+        [f] = self.assertHas(report, "ENV_NO_DEFAULT_NIX", path="default.nix", count=1)
+        self.assertIn("flake.nix", f.message)
+        self.assertLacks(report, "ENV_FLAKE_ONLY")
         self.assertLacks(report, "ENV_DEFAULT_SHAPE")
+        self.assertEqual(r_cli_exit(root), 1)
 
     def test_env_flake_wrapper_default_nix(self):
         root = self.make("small")
@@ -669,6 +823,43 @@ class EnvTest(AuditTest):
         for word in ("function", "rpkgs", "devOnly", "system_packages"):
             self.assertIn(word, f.message)
 
+    def test_env_valid_nix_is_not_misread(self):
+        """Probes A2, B, C, F, G: headers with @, nested defaults, rec { },
+        a block comment with "in", let ... in inside the returned set."""
+        root = self.make("small")
+        nix = root / "default.nix"
+        base = nix.read_text()
+        header = "{ system ? builtins.currentSystem }:"
+        result = "{\n  inherit pkgs rpkgs devOnly system_packages shell;\n}"
+        self.assertEqual(base.count(result), 1)
+        variants = {
+            "args@": base.replace(header, "args@{ system ? builtins.currentSystem, ... }:"),
+            "@args": base.replace(header, "{ system ? builtins.currentSystem, ... }@args:"),
+            "nested defaults": base.replace(header, (
+                "{ system ? builtins.currentSystem,\n"
+                "  config ? { allow = { unfree = false; }; } }:")),
+            "rec": base.replace(result, "rec {\n  inherit pkgs rpkgs devOnly "
+                                        "system_packages;\n  shell = shell;\n}"),
+            "block comment": base.replace(header, header + (
+                "\n/* Everything the project runs is defined in one place. */")),
+            "let in result": base.replace(result, (
+                "{\n  inherit pkgs rpkgs devOnly system_packages shell;\n"
+                "  rVersion = let r = pkgs.R; in r.version;\n}")),
+        }
+        for label, text in variants.items():
+            with self.subTest(label):
+                nix.write_text(text)
+                report = audit(root)
+                self.assertLacks(report, "ENV_DEFAULT_SHAPE")
+                self.assertLacks(report, "ENV_SINGLE_SHELL")
+
+    def test_shell_nix_may_import_the_folder(self):
+        root = self.make("small")
+        (root / "shell.nix").write_text("(import ./. { }).shell\n")
+        self.assertLacks(audit(root), "ENV_SHELL_NIX_SELECT")
+        (root / "shell.nix").write_text("(import ./.github { }).shell\n")
+        self.assertHas(audit(root), "ENV_SHELL_NIX_SELECT")
+
     def test_env_default_shape_accepts_bindings(self):
         root = self.make("small")
         nix = root / "default.nix"
@@ -706,12 +897,21 @@ class PackageTest(AuditTest):
         self.assertTrue(any("vegan" in m for m in missing))
         self.assertTrue(any("ape" in m for m in missing))
 
-    def test_packages_shipped_with_r_are_not_required(self):
+    def test_base_packages_are_not_required(self):
         root = self.make("small")
         text = (root / "DESCRIPTION").read_text().replace(
-            "License:", "Depends: R (>= 4.1), methods\nImports: stats, utils, Matrix, "
-            "survival\nLicense:")
+            "License:", "Depends: R (>= 4.1), methods\nImports: stats, utils, grDevices\n"
+            "License:")
         (root / "DESCRIPTION").write_text(text)
+        self.assertLacks(audit(root), "PKG_MISSING_IN_NIX")
+
+    def test_recommended_packages_must_be_in_rpkgs(self):
+        root = self.make("small")
+        add_packages(root / "DESCRIPTION", "Imports", ["survival", "stats"])
+        [f] = self.assertHas(audit(root), "PKG_MISSING_IN_NIX", count=1)
+        self.assertIn("survival", f.message)
+        nix = root / "default.nix"
+        nix.write_text(add_rpkgs(nix.read_text(), ["survival"]))
         self.assertLacks(audit(root), "PKG_MISSING_IN_NIX")
 
     def test_pkg_missing_in_description(self):
@@ -847,10 +1047,15 @@ class ContainerTest(AuditTest):
             with self.subTest(snippet):
                 c.write_text(base.replace("mkdir -p tmp work", "mkdir -p tmp work\n    " + snippet))
                 self.assertHas(audit(root), "CONTAINER_DATA", path="container.nix", count=1)
-        c.write_text(base.replace("mkdir -p tmp work",
-                                  "mkdir -p tmp work\n    # never ${./data}\n"
-                                  "    echo ./database.nix ./.github"))
+        # Nix comments (# and /* */) are not code; look-alike paths are not data.
+        # (Inside a '' string, ${./data} is code even after a shell #.)
+        c.write_text(base.replace("mkdir -p tmp work", "mkdir -p tmp work\n"
+                                  "    echo ./database.nix ./.github").replace(
+            "  extraCommands = ''", "  # never ${./data}\n  /* nor ./. or\n     ./data-raw */\n"
+                                    "  extraCommands = ''"))
         self.assertLacks(audit(root), "CONTAINER_DATA")
+        c.write_text(base.replace("mkdir -p tmp work", "mkdir -p tmp work\n    # ${./data}"))
+        self.assertHas(audit(root), "CONTAINER_DATA", count=1)
 
 
 class StoreTest(AuditTest):
@@ -903,6 +1108,23 @@ class StoreTest(AuditTest):
         line = base.count("\n") + 3
         [f] = self.assertHas(audit(root), "NOTEBOOK_STORE_PATH", count=1)
         self.assertIn("line %d " % line, f.message)
+
+    def test_notebook_store_only_in_targets_calls(self):
+        """Probe H: store = in another function is not a targets store."""
+        root = self.make("large")
+        nb = root / "analysis" / "results.qmd"
+        base = nb.read_text()
+        for code in ('x <- dplyr::mutate(df, store = "north")',
+                     'f(store = 1)\ntargets::tar_read(dataset_summary)',
+                     'targets::tar_read(x, "store = y")'):
+            with self.subTest(code):
+                nb.write_text(base + "\n```{r}\n%s\n```\n" % code)
+                self.assertLacks(audit(root), "NOTEBOOK_STORE_PATH")
+        for code in ("targets::tar_load(c(a, b),\n  store = st)",
+                     'tar_config_set(script = "x.R")'):
+            with self.subTest(code):
+                nb.write_text(base + "\n```{r}\n%s\n```\n" % code)
+                self.assertHas(audit(root), "NOTEBOOK_STORE_PATH", count=1)
 
     def test_notebook_store_mentions_that_are_fine(self):
         root = self.make("large")
@@ -962,6 +1184,20 @@ class CliTest(AuditTest):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("no findings", r.stdout)
 
+    def test_non_utf8_tracked_name_in_text_output(self):
+        root = self.make("small")
+        name = os.fsdecode(b"caf\xe9.rds")
+        (root / "data" / name).write_bytes(b"x")
+        git(root, "add", "-f", "data")
+        r = run_cli("audit", root)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("DATA_TRACKED", r.stdout)
+        self.assertIn("data/caf", r.stdout)
+        r = run_cli("audit", root, "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("DATA_TRACKED", [f["code"] for f in json.loads(r.stdout)["findings"]])
+
     def test_audit_bad_path(self):
         r = run_cli("audit", self.tmp / "nope")
         self.assertEqual(r.returncode, 2)
@@ -1008,6 +1244,14 @@ class CliTest(AuditTest):
         r = run_cli("adopt", root, "--size", "huge")
         self.assertEqual(r.returncode, 2)
         self.assertEqual((root / "DESCRIPTION").read_text(), "Package: x\n")
+        # Probe D: not UTF-8. adopt refuses and changes nothing.
+        latin1 = b"Package: x\nTitle: Caf\xe9 study\n"
+        (root / "DESCRIPTION").write_bytes(latin1)
+        r = run_cli("adopt", root, "--size", "small")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("UTF-8", r.stderr)
+        self.assertEqual((root / "DESCRIPTION").read_bytes(), latin1)
 
 
 if __name__ == "__main__":

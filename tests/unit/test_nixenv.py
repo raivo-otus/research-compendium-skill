@@ -103,6 +103,44 @@ class NixenvTest(unittest.TestCase):
                 "  inherit (pkgs) shell;\n}\n")
         self.assertEqual(env_shape(text).exports, {"pkgs", "rpkgs", "components", "shell"})
 
+    def test_env_shape_function_headers(self):
+        body = " let a = 1; in { inherit a; }\n"
+        for header, args in [
+            ("args@{ system ? builtins.currentSystem, ... }:", {"system"}),
+            ("{ system ? builtins.currentSystem, ... } @ args:", {"system"}),
+            ("{ system ? x, config ? { a = { b = { c = 1; }; }; } }:", {"system", "config"}),
+        ]:
+            with self.subTest(header):
+                s = env_shape(header + body)
+                self.assertTrue(s.is_function)
+                self.assertEqual(s.args, args)
+                self.assertEqual(s.exports, {"a"})
+                self.assertFalse(s.single_shell)
+        # An attrset that is not followed by ":" is no header.
+        self.assertFalse(env_shape("{ a = 1; }\n").is_function)
+
+    def test_env_shape_reads_past_comments_strings_and_inner_lets(self):
+        text = r"""{ system ? x }:
+/* in short: the let below
+   builds it */
+with { }; let
+  s = "in }";
+  t = ''
+    in ''${x} '''
+  '';
+in rec {
+  inherit s;
+  # in
+  shell = let u = 1; in u;
+  plug-in = 2;
+}
+"""
+        shape = env_shape(text)
+        self.assertFalse(shape.single_shell)
+        self.assertEqual(shape.exports, {"s", "shell", "plug-in"})
+        self.assertEqual(env_shape("let a = 1; in let b = 2; in { inherit a b; }").exports,
+                         {"a", "b"})
+
     def test_env_shape_single_shell(self):
         s = env_shape(UNMARKED)
         self.assertFalse(s.is_function)

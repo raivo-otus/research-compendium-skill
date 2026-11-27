@@ -8,7 +8,6 @@ relative to the project root. references/auditing.md explains each code.
 """
 from __future__ import annotations
 
-import fnmatch
 import os
 import re
 import shlex
@@ -54,26 +53,25 @@ FINDING_CODES: Dict[str, str] = {
     "HPC_WITHOUT_LARGE": "error",
 }
 
-# Packages that come with R itself (base and recommended). nixpkgs' R
-# includes them, so a DESCRIPTION may list them (real ones often name stats,
-# utils or Matrix) without a matching entry in rpkgs.
-R_SHIPPED_PACKAGES = frozenset({
-    # base
+# Packages that come with R itself. Only the base ones: nixpkgs builds R
+# --without-recommended-packages, and the shell uses pkgs.R plus rpkgs (no
+# rWrapper), so a recommended package (Matrix, MASS, survival, ...) loads only
+# when rpkgs lists it, like any other package.
+R_BASE_PACKAGES = frozenset({
     "base", "compiler", "datasets", "graphics", "grDevices", "grid", "methods",
     "parallel", "splines", "stats", "stats4", "tcltk", "tools", "utils",
-    # recommended
-    "boot", "class", "cluster", "codetools", "foreign", "KernSmooth", "lattice",
-    "MASS", "Matrix", "mgcv", "nlme", "nnet", "rpart", "spatial", "survival",
 })
 
 SITE_ENV = "hpc/site.env"
 _DATA_DIRS = ("data", "data-raw")
-# Paths that must be ignored: one file in each data folder.
-_IGNORE_PROBES = {
-    "data/x.rds": ("data/", "/data/"),
-    "data-raw/x.csv": ("data-raw/", "/data-raw/*, !/data-raw/*.R, !/data-raw/README.md "
-                                    "and !/data-raw/MANIFEST*"),
-}
+# Each data folder, a path in it that must be ignored, and the rules that do it.
+_DATA_PROBES = (
+    ("data", "data/x.rds", "/data/"),
+    ("data-raw", "data-raw/x.csv", "/data-raw/*, !/data-raw/*.R, !/data-raw/README.md "
+                                   "and !/data-raw/MANIFEST*"),
+)
+# Files that keep a folder in git and hold no data (ruling R33).
+_KEEP_FILES = (".gitkeep", ".keep", ".gitignore")
 # More findings of one kind than this are summed up in one last finding.
 _MAX_PER_CODE = 20
 # Missing files that a check of their own reports, so they are not reported twice.
@@ -88,6 +86,7 @@ _INSTALL_CALL = re.compile(
 # container.nix: a path that puts data, or the whole project, into the image.
 _CONTAINER_DATA_REF = re.compile(r"(?<![\w.~/-])\./(?:data(?:-raw)?(?![\w.-])|\.(?![\w.]))")
 _STORE_ARG = re.compile(r"\bstore\s*=(?!=)")
+_TAR_CALL = re.compile(r"\b(tar_\w+)\s*\(")
 _STORE_LITERAL = re.compile(r"(?<![\w.])_targets(?![\w.])")
 _STRING = re.compile(r'"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\'')
 _CHUNK_START = re.compile(r"^\s*(`{3,})\s*\{\s*[rR]\b")
@@ -143,9 +142,17 @@ def _finding(code: str, message: str, fix: str, path: Optional[str] = None) -> F
 
 @dataclass
 class _GitFacts:
-    tracked: List[str]    # tracked: paths under data/ and data-raw/, hpc/site.env, DESCRIPTION
-    history: List[str]    # paths under data/ and data-raw/ in any commit
-    unignored: List[str]  # probes of _IGNORE_PROBES that git would not ignore
+    """What git says, fact by fact: a fact git could not give is None, with
+    the reason in ``errors`` ("repo" when git would not read the repository
+    at all), so one failure costs only the checks that need that fact."""
+    # Tracked paths under data/ and data-raw/, hpc/site.env and DESCRIPTION.
+    tracked: Optional[List[str]] = None
+    # Paths under data/ and data-raw/ in any commit.
+    history: Optional[List[str]] = None
+    # Data folder -> whether the project's .gitignore files ignore its probe.
+    # A folder missing here is decided by reading the .gitignore files.
+    ignored: Dict[str, bool] = field(default_factory=dict)
+    errors: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -156,6 +163,9 @@ class _Project:
     declared: Optional[str]
     dcf: Optional[Dict[str, str]]
     git: Optional[_GitFacts]
+    # DESCRIPTION: "ok", "missing" or "unreadable" (desc_reason says why).
+    desc_state: str = "ok"
+    desc_reason: str = ""
 
     def read(self, rel: str) -> Optional[str]:
         return _read(self.root / rel)
@@ -166,11 +176,37 @@ class _Project:
         return p.is_dir() if rel.endswith("/") else p.is_file()
 
 
+class _Unreadable(Exception):
+    """A file exists but cannot be read."""
+
+
+def _read_checked(path: Path) -> Optional[str]:
+    """The file's text, None when it does not exist; raises _Unreadable when
+    it exists but cannot be read."""
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise _Unreadable(e.strerror or type(e).__name__)
+
+
 def _read(path: Path) -> Optional[str]:
     try:
-        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
-    except OSError:
+        return _read_checked(path)
+    except _Unreadable:
         return None
+
+
+_ABS_PATH = re.compile(r"(?<![\w.~-])/[^\s'\"`]+")
+
+
+def _redact(message: str, root: Path) -> str:
+    """git's messages name directories; findings never carry an absolute path.
+    The project root becomes ".", any other absolute path "<path>"."""
+    for absolute in sorted({str(root.resolve()), str(root.absolute())}, key=len, reverse=True):
+        message = message.replace(absolute, ".")
+    return _ABS_PATH.sub("<path>", message)
 
 
 def infer_size(path: Path) -> str:
@@ -192,6 +228,15 @@ def _capped(paths: List[str], make, summary) -> List[Finding]:
 
 # --- git ---------------------------------------------------------------------
 
+def _probe(root: Path, folder: str, probe: str) -> Tuple[str, bool]:
+    """The path whose ignore status stands for a data folder, and whether it
+    is the folder itself as a symbolic link: git does not look through a
+    link, and a rule ending in / (a folder rule) never matches one."""
+    if (root / folder).is_symlink():
+        return folder, True
+    return probe, False
+
+
 def _git_facts(root: Path) -> Tuple[Optional[_GitFacts], Optional[Finding]]:
     skipped = "so tracked files and history were not checked"
     try:
@@ -199,19 +244,34 @@ def _git_facts(root: Path) -> Tuple[Optional[_GitFacts], Optional[Finding]]:
             return None, _finding(
                 "NOT_GIT", "The project is not a git repository, %s." % skipped,
                 "Run git init and commit the code; .gitignore keeps the data out of git.")
-        tracked = gitinfo.tracked_files(root, list(_DATA_DIRS) + [SITE_ENV, "DESCRIPTION"])
-        history = gitinfo.files_in_history(root, list(_DATA_DIRS))
-        unignored = [p for p in _IGNORE_PROBES if not gitinfo.is_ignored(root, p)]
+    except gitinfo.GitNotFound as e:
+        return None, _finding("NOT_GIT", "%s, %s." % (e, skipped),
+                              "Install git, then audit again.")
     except gitinfo.GitError as e:
-        # git's messages name the repository; findings use relative paths only.
-        msg = str(e)
-        for absolute in sorted({str(root.resolve()), str(root.absolute())}, key=len,
-                               reverse=True):
-            msg = msg.replace(absolute, ".")
-        return None, _finding(
-            "NOT_GIT", "%s, %s." % (msg, skipped),
-            "Install git, or repair the repository, then audit again.")
-    return _GitFacts(tracked, history, unignored), None
+        # A repository git will not read (another user's, or damaged): the
+        # git checks fail, which is not the same as there being no git.
+        return _GitFacts(errors={"repo": _redact(str(e), root)}), None
+    facts = _GitFacts()
+    try:
+        facts.tracked = gitinfo.tracked_files(root, list(_DATA_DIRS) + [SITE_ENV, "DESCRIPTION"])
+    except gitinfo.GitError as e:
+        facts.errors["tracked"] = _redact(str(e), root)
+    try:
+        facts.history = gitinfo.files_in_history(root, list(_DATA_DIRS))
+    except gitinfo.GitError as e:
+        facts.errors["history"] = _redact(str(e), root)
+    for folder, probe, _ in _DATA_PROBES:
+        try:
+            match = gitinfo.ignore_match(root, _probe(root, folder, probe)[0])
+        except gitinfo.GitError:
+            continue  # the .gitignore files are read instead
+        if match is None:
+            facts.ignored[folder] = False
+        elif match.from_gitignore:
+            facts.ignored[folder] = match.ignores
+        # Otherwise only .git/info/exclude matched, which no clone shares:
+        # the project's .gitignore files are read instead.
+    return facts, None
 
 
 # --- size and layout ---------------------------------------------------------
@@ -257,7 +317,14 @@ _ROLES = {
 def _check_size(p: _Project) -> List[Finding]:
     out = []
     adopt = "compendium.py adopt PATH --size %s" % p.size
-    if p.size_source == "inferred":
+    if p.desc_state == "unreadable":
+        out.append(_finding(
+            "SIZE_MISSING_FILES", "DESCRIPTION could not be read (%s), so its declared size "
+            "and its package lists were not checked; the audit inferred %s from the files "
+            "present." % (p.desc_reason, p.size),
+            "Save DESCRIPTION as UTF-8 text (and declare Encoding: UTF-8), or make it "
+            "readable, then audit again.", "DESCRIPTION"))
+    elif p.size_source == "inferred":
         if p.dcf is None:
             why = "There is no DESCRIPTION, so no size is declared"
         elif p.declared is None:
@@ -307,36 +374,69 @@ def _check_size(p: _Project) -> List[Finding]:
 
 def _is_data(rel: str) -> bool:
     """A path git must not track: anything under data/; under data-raw/
-    anything but R scripts, README.md and MANIFEST* files."""
-    if rel.startswith("data/"):
+    anything but R scripts (.R or .r), README.md and MANIFEST* files. Files
+    that only keep a folder in git (.gitkeep, .keep, .gitignore) are not
+    data. data or data-raw itself is: tracked, it is a symbolic link."""
+    if rel in _DATA_DIRS:
         return True
-    if rel.startswith("data-raw/"):
-        name = rel.rsplit("/", 1)[-1]
-        return not (name.endswith(".R") or name == "README.md" or name.startswith("MANIFEST"))
-    return False
+    folder, _, rest = rel.partition("/")
+    if folder not in _DATA_DIRS or not rest:
+        return False
+    name = rest.rsplit("/", 1)[-1]
+    if name in _KEEP_FILES:
+        return False
+    if folder == "data":
+        return True
+    return not (name.endswith((".R", ".r")) or name == "README.md"
+                or name.startswith("MANIFEST"))
+
+
+def _tracked_data_finding(rel: str) -> Finding:
+    if rel in _DATA_DIRS:
+        return _finding(
+            "DATA_TRACKED", "%s, a symbolic link to where the data lives, is tracked by git: "
+            "the path it holds belongs to one machine and can name private storage." % rel,
+            "Untrack it with git rm --cached -- %s, add /%s (no trailing slash) to "
+            ".gitignore, and commit." % (rel, rel), rel)
+    return _finding(
+        "DATA_TRACKED", "%s is tracked by git, but data never is (raw or derived): it "
+        "can be large, licensed or sensitive." % rel,
+        "Untrack it with git rm --cached -- %s (the file stays on disk), check that "
+        ".gitignore covers it, and commit. Earlier commits still hold it: see "
+        "DATA_IN_HISTORY in %s." % (shlex.quote(rel), GUIDE), rel)
+
+
+_GIT_FIX = ("Fix what git reports (a repository owned by another user needs "
+            "git config --global --add safe.directory and its path), then audit again.")
 
 
 def _check_tracked_data(p: _Project) -> List[Finding]:
     if p.git is None:
         return []
-    tracked = [f for f in p.git.tracked if _is_data(f)]
+    if "repo" in p.git.errors:
+        return [_finding(
+            "DATA_TRACKED", "%s, so tracked files, history and hpc/site.env were not checked."
+            % p.git.errors["repo"], _GIT_FIX)]
+    if p.git.tracked is None:
+        return [_finding(
+            "DATA_TRACKED", "%s, so tracked data, hpc/site.env and data-raw scripts were not "
+            "checked." % p.git.errors["tracked"], _GIT_FIX)]
     return _capped(
-        tracked,
-        lambda rel: _finding(
-            "DATA_TRACKED", "%s is tracked by git, but data never is (raw or derived): it "
-            "can be large, licensed or sensitive." % rel,
-            "Untrack it with git rm --cached -- %s (the file stays on disk), check that "
-            ".gitignore covers it, and commit. Earlier commits still hold it: see "
-            "DATA_IN_HISTORY in %s." % (shlex.quote(rel), GUIDE), rel),
+        [f for f in p.git.tracked if _is_data(f)],
+        _tracked_data_finding,
         lambda n: _finding(
             "DATA_TRACKED", "... and %d more data files are tracked by git." % n,
             "List them with git ls-files data data-raw, and untrack them the same way."))
 
 
 def _check_data_history(p: _Project) -> List[Finding]:
-    if p.git is None:
+    if p.git is None or "repo" in p.git.errors:
         return []
-    tracked = set(p.git.tracked)
+    if p.git.history is None:
+        return [_finding(
+            "DATA_IN_HISTORY", "%s, so the history was not checked for data."
+            % p.git.errors["history"], _GIT_FIX)]
+    tracked = set(p.git.tracked or ())
     # Tracked files are reported by DATA_TRACKED, whose fix points here.
     past = [f for f in p.git.history if _is_data(f) and f not in tracked]
     return _capped(
@@ -352,26 +452,69 @@ def _check_data_history(p: _Project) -> List[Finding]:
             "List them with git log --all --name-only --format= -- data data-raw."))
 
 
+def _untracked_script_finding(rel: str) -> Finding:
+    if rel.endswith(".r"):
+        fix = ("Rename it to %s.R and commit it: the template's .gitignore re-includes only "
+               "*.R under data-raw/. To keep the name, add !/data-raw/*.r after /data-raw/* "
+               "and commit it." % rel[:-2])
+    else:
+        fix = ("Commit it (git add -- %s). If .gitignore ignores it, keep /data-raw/* and add "
+               "!/data-raw/*.R after it, so the scripts are tracked and the raw data is not."
+               % shlex.quote(rel))
+    return _finding(
+        "DATA_RAW_SCRIPT_UNTRACKED", "%s is not tracked by git, but the scripts that build "
+        "data/ are the only record of how it was made." % rel, fix, rel)
+
+
 def _check_data_raw_tracked(p: _Project) -> List[Finding]:
     # Before DESCRIPTION is tracked the project has no commit worth the name
     # (a fresh scaffold), and untracked scripts are expected.
-    if p.git is None or "DESCRIPTION" not in p.git.tracked:
+    if p.git is None or p.git.tracked is None or "DESCRIPTION" not in p.git.tracked:
         return []
     tracked = set(p.git.tracked)
     untracked = ["data-raw/" + name for name in sorted(_names_in(p.root / "data-raw",
                                                                   r".+\.[Rr]"))
                  if "data-raw/" + name not in tracked]
     return _capped(
-        untracked,
-        lambda rel: _finding(
-            "DATA_RAW_SCRIPT_UNTRACKED", "%s is not tracked by git, but the scripts that build "
-            "data/ are the only record of how it was made." % rel,
-            "Commit it (git add -- %s). If .gitignore ignores it, keep /data-raw/* and add "
-            "!/data-raw/*.R after it, so the scripts are tracked and the raw data is not."
-            % shlex.quote(rel), rel),
+        untracked, _untracked_script_finding,
         lambda n: _finding(
             "DATA_RAW_SCRIPT_UNTRACKED", "... and %d more data-raw scripts are not tracked." % n,
             "List them with git status --ignored data-raw, and commit them."))
+
+
+def _glob_regex(pattern: str) -> str:
+    """A gitignore glob as a regular expression, with git's meaning: * and ?
+    stay within one folder, **/ at the start or between slashes is zero or
+    more folders, /** at the end is everything inside."""
+    out: List[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("/**", i) and i + 3 == n:
+            out.append("/.*")
+            i += 3
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pattern[i] == "[" and pattern.find("]", i + 2) > 0:
+            j = pattern.find("]", i + 2)
+            body = pattern[i + 1:j]
+            if body[0] in "!^":
+                body = "^" + body[1:]
+            out.append("[%s]" % body.replace("\\", "\\\\"))
+            i = j + 1
+        elif pattern[i] == "\\" and i + 1 < n:
+            out.append(re.escape(pattern[i + 1]))
+            i += 2
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out)
 
 
 def _rule_verdict(rule: str, rel: str, is_dir: bool) -> Optional[bool]:
@@ -387,19 +530,18 @@ def _rule_verdict(rule: str, rel: str, is_dir: bool) -> Optional[bool]:
             return None
         rule = rule.rstrip("/")
     if "/" in rule:  # anchored to the .gitignore's folder
-        rule = rule.lstrip("/")
-        pats = [rule, rule[3:]] if rule.startswith("**/") else [rule]
-        hit = any(fnmatch.fnmatchcase(rel, pat) for pat in pats)
-    else:
-        hit = fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], rule)
+        hit = re.fullmatch(_glob_regex(rule.lstrip("/")), rel) is not None
+    else:  # a name, at any depth
+        hit = re.fullmatch(_glob_regex(rule), rel.rsplit("/", 1)[-1]) is not None
     return (not negated) if hit else None
 
 
 def _gitignore_ignores(root: Path, rel: str) -> bool:
-    """Outside git: whether the .gitignore files of the root and of the
-    folders on the way to ``rel`` ignore it. A subset of git's rules, enough
-    for the data rules: the last matching line wins, and a file in an ignored
-    folder cannot be re-included."""
+    """Whether the .gitignore files of the root and of the folders on the
+    way to ``rel`` ignore it (``rel`` itself is taken as a file). Git's
+    rules, except that a .gitignore in a deeper folder only adds lines: the
+    last matching line wins, and a file in an ignored folder cannot be
+    re-included."""
     parts = rel.split("/")
     rules: List[Tuple[str, str]] = []
     for depth in range(len(parts)):
@@ -424,23 +566,35 @@ def _gitignore_ignores(root: Path, rel: str) -> bool:
 
 
 def _check_gitignore(p: _Project) -> List[Finding]:
-    if p.git is not None:
-        unignored = p.git.unignored
-    else:
-        unignored = [rel for rel in _IGNORE_PROBES if not _gitignore_ignores(p.root, rel)]
+    """The project's own .gitignore files must ignore the data folders: what
+    .git/info/exclude or a global excludes file says protects no clone."""
     out = []
-    for probe in unignored:
-        folder, rules = _IGNORE_PROBES[probe]
-        out.append(_finding(
-            "GITIGNORE_DATA", "The project's ignore rules do not cover %s: a data file such as "
-            "%s would be tracked by the next git add." % (folder, probe),
-            "Add to .gitignore: %s (the compendium template's .gitignore has the full "
-            "set)." % rules, ".gitignore"))
+    for folder, probe, rules in _DATA_PROBES:
+        rel, link = _probe(p.root, folder, probe)
+        if p.git is not None and folder in p.git.ignored:
+            ignored = p.git.ignored[folder]
+        else:
+            ignored = _gitignore_ignores(p.root, rel)
+        if ignored:
+            continue
+        if link:
+            out.append(_finding(
+                "GITIGNORE_DATA", "%s is a symbolic link, and no rule of the project ignores "
+                "it: a rule ending in / (such as /%s/) matches only a folder, never a link, "
+                "so git add would track the link and the path it holds." % (folder, folder),
+                "Add /%s (without the trailing slash) to .gitignore; it covers the folder "
+                "and the link." % folder, ".gitignore"))
+        else:
+            out.append(_finding(
+                "GITIGNORE_DATA", "The project's .gitignore does not cover %s/: a data file "
+                "such as %s would be tracked by the next git add." % (folder, probe),
+                "Add to .gitignore: %s (the compendium template's .gitignore has the full "
+                "set)." % rules, ".gitignore"))
     return out
 
 
 def _check_site_env(p: _Project) -> List[Finding]:
-    if p.git is None or SITE_ENV not in p.git.tracked:
+    if p.git is None or p.git.tracked is None or SITE_ENV not in p.git.tracked:
         return []
     return [_finding(
         "SITE_ENV_TRACKED", "hpc/site.env is tracked by git; it holds the site's account and "
@@ -452,26 +606,32 @@ def _check_site_env(p: _Project) -> List[Finding]:
 # --- environment -------------------------------------------------------------
 
 def _check_default_nix(p: _Project) -> List[Finding]:
-    """One finding per root cause: a recognised foreign layout (the flake
-    holds the environment, or default.nix returns a single shell) gets its
-    migration warning; any other break of the default.nix contract gets the
-    error (missing file, or wrong shape)."""
-    text = p.read("default.nix")
+    """One finding per root cause (ruling R34): a missing default.nix is
+    always the error ENV_NO_DEFAULT_NIX (it names flake.nix when there is
+    one); a default.nix that only wraps a flake gets ENV_FLAKE_ONLY, one that
+    returns a single shell ENV_SINGLE_SHELL (both migration warnings); any
+    other break of the contract, an unreadable file included, is
+    ENV_DEFAULT_SHAPE."""
+    try:
+        text = _read_checked(p.root / "default.nix")
+    except _Unreadable as e:
+        return [_finding(
+            "ENV_DEFAULT_SHAPE", "default.nix could not be read (%s), so its shape and its "
+            "package list were not checked." % e,
+            "Make default.nix readable, then audit again.", "default.nix")]
     flake = p.has("flake.nix")
     flake_fix = ("Move the pin and the package list into a default.nix of the compendium "
                  "shape (%s); flake.nix may then import it. See %s." % (_SHAPE, GUIDE))
     if text is None:
-        if flake:
-            return [_finding(
-                "ENV_FLAKE_ONLY", "The environment is defined only in flake.nix; there is no "
-                "default.nix, which shell.nix, container.nix and the compendium tools need.",
-                flake_fix, "flake.nix")]
         return [_finding(
             "ENV_NO_DEFAULT_NIX", "default.nix is missing: it pins nixpkgs and lists the R "
-            "packages (rpkgs) every user, CI run and image gets.",
+            "packages (rpkgs) every user, CI run and image gets.%s" % (
+                " flake.nix does not replace it: shell.nix, container.nix and the compendium "
+                "tools read default.nix." if flake else ""),
+            flake_fix if flake else
             "Write default.nix as %s (the skill's template); see %s." % (_SHAPE, GUIDE),
             "default.nix")]
-    if flake and _FLAKE_WRAPPER.search(_nix_code(text)):
+    if flake and _FLAKE_WRAPPER.search(_strip_noise(text, keep_strings=True)):
         return [_finding(
             "ENV_FLAKE_ONLY", "default.nix only wraps flake.nix, so the environment is defined "
             "in the flake; shell.nix, container.nix and the compendium tools need a "
@@ -509,8 +669,10 @@ def _check_shell_nix(p: _Project) -> List[Finding]:
             "ENV_NO_SHELL_NIX", "shell.nix is missing, so nix-shell and direnv (use nix) do "
             "not enter the project's environment.",
             "Create shell.nix containing: (import ./default.nix { }).shell", "shell.nix")]
-    code = _nix_code(shell)
-    if re.search(r"\./default\.nix\b", code) and re.search(r"\.shell\b", code):
+    code = _strip_noise(shell)
+    # ./. imports the folder's default.nix too.
+    if re.search(r"\./default\.nix\b|(?<![\w./])\./\.(?![\w./-])", code) \
+            and re.search(r"\.shell\b", code):
         return []
     return [_finding(
         "ENV_SHELL_NIX_SELECT", "shell.nix does not select the shell attribute of default.nix.",
@@ -528,11 +690,6 @@ def _check_renv(p: _Project) -> List[Finding]:
         "default.nix: renv would install a second set that nothing pins." % ", ".join(traces),
         "Move the packages into DESCRIPTION and rpkgs in default.nix, then delete renv.lock "
         "and renv/ and the renv line in .Rprofile; see %s." % GUIDE, traces[0])]
-
-
-def _nix_code(text: str) -> str:
-    """Nix text without comments (strings kept)."""
-    return "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in text.splitlines())
 
 
 # --- packages ----------------------------------------------------------------
@@ -586,13 +743,15 @@ def _rpkgs_names(text: str) -> List[str]:
 
 def _check_packages(p: _Project) -> List[Finding]:
     nix_text = p.read("default.nix")
-    if p.dcf is None or nix_text is None:
+    # Unreadable files are reported by their own checks; nothing here rests
+    # on a guess about their contents.
+    if p.desc_state != "ok" or p.dcf is None or nix_text is None:
         return []
     rpkgs = _rpkgs_names(nix_text)
     desc = _description_packages(p.dcf)
     out = []
     for name in desc:
-        if name not in R_SHIPPED_PACKAGES and r_to_nix(name) not in rpkgs:
+        if name not in R_BASE_PACKAGES and r_to_nix(name) not in rpkgs:
             out.append(_finding(
                 "PKG_MISSING_IN_NIX", "DESCRIPTION lists %s, but rpkgs in default.nix does not "
                 "list %s: the environment has it only if another package happens to pull it "
@@ -716,7 +875,7 @@ def _check_container(p: _Project) -> List[Finding]:
             "image from the same default.nix as the shell.",
             "Add container.nix from the skill's large template (it imports ./default.nix and "
             "lists no packages of its own).", "container.nix")]
-    code = _nix_code(text)
+    code = _strip_noise(text, keep_strings=True)
     out = []
     if not re.search(r"\./default\.nix\b", code):
         out.append(_finding(
@@ -790,20 +949,54 @@ def _check_store_yaml(p: _Project) -> List[Finding]:
     return out
 
 
+def _call_args(code: str, open_paren: int) -> str:
+    """The arguments of the call whose ( is at ``open_paren``, at their own
+    level: what nested brackets hold is dropped."""
+    out: List[str] = []
+    depth = 0
+    for c in code[open_paren:]:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                break
+        elif depth == 1:
+            out.append(c)
+    return "".join(out)
+
+
+def _store_hits(source: str) -> List[Tuple[int, str]]:
+    """(line, what) for every place R code picks a targets store itself: a
+    targets call given store =, any tar_config_set(), and a string that is a
+    path into _targets. store = elsewhere (dplyr::mutate(store = ...)) is
+    someone else's argument."""
+    hits: List[Tuple[int, str]] = []
+    bare = _r_code(source, strings=False)  # store = inside a string is not code
+    for m in _TAR_CALL.finditer(bare):
+        if m.group(1) == "tar_config_set":
+            hits.append((_line_of(bare, m.start()), "tar_config_set()"))
+        elif _STORE_ARG.search(_call_args(bare, m.end() - 1)):
+            hits.append((_line_of(bare, m.start()), "%s(store = )" % m.group(1)))
+    code = _r_code(source)
+    for m in _STRING.finditer(code):
+        if _STORE_LITERAL.search(m.group(1) or m.group(2) or ""):
+            hits.append((_line_of(code, m.start()), m.group(0)))
+            break
+    return hits
+
+
 def _check_notebook_store(p: _Project) -> List[Finding]:
     out = []
     for path in sorted((p.root / "analysis").glob("*.qmd")):
-        code = _r_code(_r_source(path))
-        hits = [m for m in (_STORE_ARG.search(code), next(
-            (m for m in _STRING.finditer(code)
-             if _STORE_LITERAL.search(m.group(1) or m.group(2) or "")), None)) if m]
+        hits = _store_hits(_r_source(path))
         if not hits:
             continue
-        hit = min(hits, key=lambda m: m.start())
+        line, what = min(hits)
         rel = path.relative_to(p.root).as_posix()
         out.append(_finding(
             "NOTEBOOK_STORE_PATH", "%s line %d sets the targets store path itself (%s)."
-            % (rel, _line_of(code, hit.start()), hit.group(0)),
+            % (rel, line, what),
             "Remove the path: analysis/_targets.yaml points targets at the project's store, "
             "so notebooks call targets::tar_read(name) and nothing else.", rel))
     return out
@@ -827,14 +1020,20 @@ _CHECKS = (
 )
 
 
-def _read_description(root: Path) -> Optional[Dict[str, str]]:
+def _read_description(root: Path) -> Tuple[str, Optional[Dict[str, str]], str]:
+    """(state, fields, reason): state is "ok", "missing" or "unreadable"."""
     path = root / "DESCRIPTION"
     if not path.is_file():
-        return None
+        return "missing", None, ""
     try:
-        return read_dcf(path)
-    except (OSError, ValueError):  # unreadable, or not text
-        return {}
+        path.read_bytes().decode("utf-8")
+        return "ok", read_dcf(path), ""
+    except UnicodeDecodeError:
+        return "unreadable", None, "it is not UTF-8 text"
+    except OSError as e:
+        return "unreadable", None, e.strerror or type(e).__name__
+    except ValueError as e:
+        return "unreadable", None, str(e)
 
 
 def audit(path: Path) -> AuditReport:
@@ -842,14 +1041,14 @@ def audit(path: Path) -> AuditReport:
     root = Path(path)
     if not root.is_dir():
         raise ValueError("%s is not a directory" % root)
-    dcf = _read_description(root)
+    desc_state, dcf, desc_reason = _read_description(root)
     declared = dcf.get(SIZE_FIELD) if dcf is not None else None
     if declared in SIZES:
         size, source = declared, "declared"
     else:
         size, source = infer_size(root), "inferred"
     git, note = _git_facts(root)
-    project = _Project(root, size, source, declared, dcf, git)
+    project = _Project(root, size, source, declared, dcf, git, desc_state, desc_reason)
     findings = [note] if note else []
     for check in _CHECKS:
         findings += check(project)

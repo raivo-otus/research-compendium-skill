@@ -131,8 +131,11 @@ def cmd_adopt(args: argparse.Namespace) -> int:
                       "one. Create it first (Package, Title, Imports, Suggests, ...)." % root)
     try:
         description.set_size(desc, args.size)
-    except OSError as e:
-        return _error(str(e))
+    except UnicodeDecodeError:
+        return _error("%s is not UTF-8 text; adopt changed nothing. Save it as UTF-8 (with "
+                      "Encoding: UTF-8) and run adopt again." % desc)
+    except (OSError, ValueError) as e:
+        return _error("%s; adopt changed nothing." % e)
     print("%s: %s written to %s" % (description.SIZE_FIELD, args.size, desc))
     print("Next: compendium.py audit %s" % _quote(str(root)))
     return 0
@@ -164,9 +167,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
     except ValueError as e:
         return _error(str(e))
     if args.json:
-        print(json.dumps(report.as_dict(), indent=2))
+        print(json.dumps(report.as_dict(), indent=2))  # ASCII: \u escapes
     else:
-        print(format_report(report))
+        # A file name that is not UTF-8 reaches us as surrogate escapes, which
+        # no encoding can print: show them as \udcXX instead of failing.
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(format_report(report).encode(enc, "backslashreplace").decode(enc))
     return 1 if report.has_errors else 0
 
 
