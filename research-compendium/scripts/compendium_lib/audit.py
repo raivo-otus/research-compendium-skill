@@ -32,9 +32,11 @@ FINDING_CODES: Dict[str, str] = {
     "SIZE_EXTRA": "warning",
     "DATA_TRACKED": "error",
     "DATA_IN_HISTORY": "error",
+    "DATA_RAW_SCRIPT_UNTRACKED": "warning",
     "GITIGNORE_DATA": "error",
     "SITE_ENV_TRACKED": "error",
     "ENV_NO_DEFAULT_NIX": "error",
+    "ENV_DEFAULT_SHAPE": "error",
     "ENV_NO_SHELL_NIX": "error",
     "ENV_SHELL_NIX_SELECT": "error",
     "ENV_SINGLE_SHELL": "warning",
@@ -97,6 +99,14 @@ _WITH_RPACKAGES = re.compile(r"\bwith\s+(?:[\w'-]+\.)*rPackages\s*;\s*\[([^\]]*)
 _NIX_NAME = re.compile(r"^[A-Za-z_][\w'-]*$")
 # What may follow the `;` that ends a binding in a let or attribute set.
 _NEXT_BINDING = re.compile(r"\s*(?:[A-Za-z_][\w'-]*\s*=(?!=)|inherit\b|in\b|\}|$)")
+# The default.nix contract (spec 5.5): shell.nix, container.nix and the
+# compendium tools rely on it.
+_SHAPE = ("a function { system ? builtins.currentSystem }: returning "
+          "{ pkgs, rpkgs, devOnly, system_packages, shell }")
+_DEFAULT_EXPORTS = ("pkgs", "rpkgs", "devOnly", "system_packages", "shell")
+# A default.nix that only hands on what flake.nix defines.
+_FLAKE_WRAPPER = re.compile(r"flake-compat|\bgetFlake\b|\bdefaultNix\b|\bshellNix\b"
+                            r"|\./flake\.nix\b")
 # A synthetic-data script, by name (the template's is make_synthetic.R).
 # Not "sample": in this field it names biological samples as often as a
 # sample dataset.
@@ -133,7 +143,7 @@ def _finding(code: str, message: str, fix: str, path: Optional[str] = None) -> F
 
 @dataclass
 class _GitFacts:
-    tracked: List[str]    # tracked paths under data/, data-raw/ and hpc/site.env
+    tracked: List[str]    # tracked: paths under data/ and data-raw/, hpc/site.env, DESCRIPTION
     history: List[str]    # paths under data/ and data-raw/ in any commit
     unignored: List[str]  # probes of _IGNORE_PROBES that git would not ignore
 
@@ -189,7 +199,7 @@ def _git_facts(root: Path) -> Tuple[Optional[_GitFacts], Optional[Finding]]:
             return None, _finding(
                 "NOT_GIT", "The project is not a git repository, %s." % skipped,
                 "Run git init and commit the code; .gitignore keeps the data out of git.")
-        tracked = gitinfo.tracked_files(root, list(_DATA_DIRS) + [SITE_ENV])
+        tracked = gitinfo.tracked_files(root, list(_DATA_DIRS) + [SITE_ENV, "DESCRIPTION"])
         history = gitinfo.files_in_history(root, list(_DATA_DIRS))
         unignored = [p for p in _IGNORE_PROBES if not gitinfo.is_ignored(root, p)]
     except gitinfo.GitError as e:
@@ -342,6 +352,28 @@ def _check_data_history(p: _Project) -> List[Finding]:
             "List them with git log --all --name-only --format= -- data data-raw."))
 
 
+def _check_data_raw_tracked(p: _Project) -> List[Finding]:
+    # Before DESCRIPTION is tracked the project has no commit worth the name
+    # (a fresh scaffold), and untracked scripts are expected.
+    if p.git is None or "DESCRIPTION" not in p.git.tracked:
+        return []
+    tracked = set(p.git.tracked)
+    untracked = ["data-raw/" + name for name in sorted(_names_in(p.root / "data-raw",
+                                                                  r".+\.[Rr]"))
+                 if "data-raw/" + name not in tracked]
+    return _capped(
+        untracked,
+        lambda rel: _finding(
+            "DATA_RAW_SCRIPT_UNTRACKED", "%s is not tracked by git, but the scripts that build "
+            "data/ are the only record of how it was made." % rel,
+            "Commit it (git add -- %s). If .gitignore ignores it, keep /data-raw/* and add "
+            "!/data-raw/*.R after it, so the scripts are tracked and the raw data is not."
+            % shlex.quote(rel), rel),
+        lambda n: _finding(
+            "DATA_RAW_SCRIPT_UNTRACKED", "... and %d more data-raw scripts are not tracked." % n,
+            "List them with git status --ignored data-raw, and commit them."))
+
+
 def _rule_verdict(rule: str, rel: str, is_dir: bool) -> Optional[bool]:
     """True (ignored) or False (re-included) when a .gitignore line matches
     ``rel``, None when it does not."""
@@ -419,44 +451,70 @@ def _check_site_env(p: _Project) -> List[Finding]:
 
 # --- environment -------------------------------------------------------------
 
-def _check_env_files(p: _Project) -> List[Finding]:
-    out = []
-    has_default = p.has("default.nix")
-    if p.has("flake.nix") and not has_default:
-        out.append(_finding(
-            "ENV_FLAKE_ONLY", "The environment is defined only in flake.nix. Compendium "
-            "tools, shell.nix and container.nix need default.nix.",
-            "Move the pin and the package list into a default.nix of the compendium shape "
-            "(see %s); flake.nix may then import it." % GUIDE, "flake.nix"))
-    if not has_default:
-        out.append(_finding(
+def _check_default_nix(p: _Project) -> List[Finding]:
+    """One finding per root cause: a recognised foreign layout (the flake
+    holds the environment, or default.nix returns a single shell) gets its
+    migration warning; any other break of the default.nix contract gets the
+    error (missing file, or wrong shape)."""
+    text = p.read("default.nix")
+    flake = p.has("flake.nix")
+    flake_fix = ("Move the pin and the package list into a default.nix of the compendium "
+                 "shape (%s); flake.nix may then import it. See %s." % (_SHAPE, GUIDE))
+    if text is None:
+        if flake:
+            return [_finding(
+                "ENV_FLAKE_ONLY", "The environment is defined only in flake.nix; there is no "
+                "default.nix, which shell.nix, container.nix and the compendium tools need.",
+                flake_fix, "flake.nix")]
+        return [_finding(
             "ENV_NO_DEFAULT_NIX", "default.nix is missing: it pins nixpkgs and lists the R "
             "packages (rpkgs) every user, CI run and image gets.",
-            "Write default.nix as a function { system ? builtins.currentSystem }: returning "
-            "{ pkgs, rpkgs, devOnly, system_packages, shell } (the skill's template); see "
-            "%s." % GUIDE, "default.nix"))
-    else:
-        shape = env_shape(p.read("default.nix") or "")
-        if shape.single_shell:
-            out.append(_finding(
-                "ENV_SINGLE_SHELL", "default.nix returns a single shell, so container.nix "
-                "and other tools cannot reuse its package list.",
-                "Make it return { pkgs, rpkgs, devOnly, system_packages, shell } and select "
-                ".shell in shell.nix; see %s." % GUIDE, "default.nix"))
+            "Write default.nix as %s (the skill's template); see %s." % (_SHAPE, GUIDE),
+            "default.nix")]
+    if flake and _FLAKE_WRAPPER.search(_nix_code(text)):
+        return [_finding(
+            "ENV_FLAKE_ONLY", "default.nix only wraps flake.nix, so the environment is defined "
+            "in the flake; shell.nix, container.nix and the compendium tools need a "
+            "default.nix of the compendium shape.", flake_fix, "flake.nix")]
+    shape = env_shape(text)
+    if shape.single_shell:
+        return [_finding(
+            "ENV_SINGLE_SHELL", "default.nix returns a single shell (as rix generates), so "
+            "container.nix and other tools cannot reuse its package list.",
+            "Make default.nix %s instead of the shell, and select .shell in shell.nix; see %s."
+            % (_SHAPE, GUIDE), "default.nix")]
+    problems = []
+    if not shape.is_function:
+        problems.append("it is not a function")
+    elif "system" not in shape.args:
+        problems.append("it is a function without a system argument")
+    missing = [name for name in _DEFAULT_EXPORTS if name not in shape.exports]
+    if missing:
+        problems.append("it does not export %s" % ", ".join(missing))
+    if not problems:
+        return []
+    return [_finding(
+        "ENV_DEFAULT_SHAPE", "default.nix does not have the compendium shape: %s. shell.nix "
+        "(selects .shell), container.nix (passes system, uses pkgs, rpkgs and "
+        "system_packages) and the compendium tools (grow, add) rely on it."
+        % "; ".join(problems),
+        "Make default.nix %s, as the skill's template default.nix does; see %s."
+        % (_SHAPE, GUIDE), "default.nix")]
+
+
+def _check_shell_nix(p: _Project) -> List[Finding]:
     shell = p.read("shell.nix")
     if shell is None:
-        out.append(_finding(
+        return [_finding(
             "ENV_NO_SHELL_NIX", "shell.nix is missing, so nix-shell and direnv (use nix) do "
             "not enter the project's environment.",
-            "Create shell.nix containing: (import ./default.nix { }).shell", "shell.nix"))
-    else:
-        code = _nix_code(shell)
-        if not (re.search(r"\./default\.nix\b", code) and re.search(r"\.shell\b", code)):
-            out.append(_finding(
-                "ENV_SHELL_NIX_SELECT", "shell.nix does not select the shell attribute of "
-                "default.nix.",
-                "Make shell.nix exactly: (import ./default.nix { }).shell", "shell.nix"))
-    return out
+            "Create shell.nix containing: (import ./default.nix { }).shell", "shell.nix")]
+    code = _nix_code(shell)
+    if re.search(r"\./default\.nix\b", code) and re.search(r"\.shell\b", code):
+        return []
+    return [_finding(
+        "ENV_SHELL_NIX_SELECT", "shell.nix does not select the shell attribute of default.nix.",
+        "Make shell.nix exactly: (import ./default.nix { }).shell", "shell.nix")]
 
 
 def _check_renv(p: _Project) -> List[Finding]:
@@ -755,9 +813,11 @@ _CHECKS = (
     _check_size,
     _check_tracked_data,
     _check_data_history,
+    _check_data_raw_tracked,
     _check_gitignore,
     _check_site_env,
-    _check_env_files,
+    _check_default_nix,
+    _check_shell_nix,
     _check_renv,
     _check_packages,
     _check_install_calls,

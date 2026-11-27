@@ -107,9 +107,11 @@ class EnvShape:
     is_function: bool = False
     exports: Set[str] = field(default_factory=set)
     single_shell: bool = False
+    args: Set[str] = field(default_factory=set)
 
 
 _HEADER = re.compile(r"^\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*:")
+_NAME = re.compile(r"[A-Za-z_][\w'-]*")
 
 
 def _strip_noise(text: str) -> str:
@@ -118,11 +120,43 @@ def _strip_noise(text: str) -> str:
     return "\n".join(re.sub(r"(^|\s)#.*", "", ln) for ln in text.splitlines())
 
 
+def _top_level(braced: str) -> str:
+    """The text inside ``{ ... }`` at that level only: nested brackets and
+    their contents are dropped."""
+    out: List[str] = []
+    depth = 0
+    for c in braced:
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+        elif depth == 1:
+            out.append(c)
+    return "".join(out)
+
+
+def _attr_names(braced: str) -> Set[str]:
+    """Names an attribute set defines: ``inherit a b;``, ``inherit (x) a;``
+    and ``a = ...;`` (``a.b = ...;`` defines a)."""
+    names: Set[str] = set()
+    for stmt in _top_level(braced).split(";"):
+        stmt = stmt.strip()
+        if re.match(r"inherit\b", stmt):
+            names.update(n for n in stmt[len("inherit"):].split() if _NAME.fullmatch(n))
+        else:
+            m = re.match(r"(%s)(?:\s*\.\s*[\w'-]+)*\s*=" % _NAME.pattern, stmt)
+            if m:
+                names.add(m.group(1))
+    return names
+
+
 def env_shape(text: str) -> EnvShape:
     """Heuristic, regex-level shape of a default.nix (not a Nix parser).
 
-    is_function: the file starts with a ``{ ... }:`` header.
-    exports: names in the last ``inherit ...;`` after the outermost ``let ... in``.
+    is_function: the file starts with a ``{ ... }:`` header; args: the names
+    that header takes.
+    exports: the top-level names of the attrset after the outermost
+    ``let ... in`` (inherited or bound; not those of a nested attrset).
     single_shell: the expression after that ``in`` is not an attrset
     (``in shell``, ``in pkgs.mkShell { ... }``).
     """
@@ -139,8 +173,12 @@ def env_shape(text: str) -> EnvShape:
                 last_in = tok.end()
     rest = (body[last_in:] if last_in is not None else body).strip()
     shape = EnvShape(is_function=bool(m), single_shell=not rest.startswith("{"))
-    inherits = re.findall(r"\binherit\b([^;]*);", rest) if rest.startswith("{") else []
-    if inherits:
-        names = re.sub(r"\([^)]*\)", " ", inherits[-1]).split()
-        shape.exports = set(names)
+    if m:
+        header = m.group(0).rstrip().rstrip(":")
+        for part in _top_level(header).split(","):
+            name = part.split("?", 1)[0].strip()
+            if _NAME.fullmatch(name):
+                shape.args.add(name)
+    if rest.startswith("{"):
+        shape.exports = _attr_names(rest)
     return shape

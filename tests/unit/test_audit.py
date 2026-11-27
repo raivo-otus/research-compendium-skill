@@ -140,9 +140,11 @@ class FindingCodesTest(unittest.TestCase):
             "SIZE_EXTRA": "warning",
             "DATA_TRACKED": "error",
             "DATA_IN_HISTORY": "error",
+            "DATA_RAW_SCRIPT_UNTRACKED": "warning",
             "GITIGNORE_DATA": "error",
             "SITE_ENV_TRACKED": "error",
             "ENV_NO_DEFAULT_NIX": "error",
+            "ENV_DEFAULT_SHAPE": "error",
             "ENV_NO_SHELL_NIX": "error",
             "ENV_SHELL_NIX_SELECT": "error",
             "ENV_SINGLE_SHELL": "warning",
@@ -437,6 +439,40 @@ class DataTest(AuditTest):
                 env=git_env()).returncode == 0, "fixture: global excludes not in effect")
             self.assertHas(audit(root), "GITIGNORE_DATA", count=2)
 
+    def test_data_raw_script_untracked(self):
+        root = self.make("small")
+        (root / "data-raw" / "clean_batch2.R").write_text("x <- 1\n")
+        report = audit(root)
+        [f] = self.assertHas(report, "DATA_RAW_SCRIPT_UNTRACKED",
+                             path="data-raw/clean_batch2.R", count=1)
+        self.assertIn("only record", f.message)
+        self.assertIn("git add", f.fix)
+
+    def test_data_raw_scripts_ignored_with_the_data(self):
+        root = self.make("small", git_repo=False)
+        (root / ".gitignore").write_text("/data/\n/data-raw/\n")
+        commit_all(root)
+        report = audit(root)
+        self.assertLacks(report, "GITIGNORE_DATA")
+        found = self.assertHas(report, "DATA_RAW_SCRIPT_UNTRACKED", count=2)
+        self.assertEqual({f.path for f in found},
+                         {"data-raw/make_data.R", "data-raw/make_synthetic.R"})
+        self.assertTrue(all("!/data-raw/*.R" in f.fix for f in found))
+
+    def test_first_commit_tracks_data_raw_scripts(self):
+        # A normal first commit (git add -A) tracks the scripts.
+        self.assertLacks(audit(self.make("small", demo=True)), "DATA_RAW_SCRIPT_UNTRACKED")
+
+    def test_data_raw_scripts_before_the_first_commit(self):
+        # Until the project tracks DESCRIPTION, nothing is tracked yet by design.
+        root = self.make("small", git_repo=False)
+        git(root, "init", "-q")
+        report = audit(root)
+        self.assertLacks(report, "DATA_RAW_SCRIPT_UNTRACKED")
+        self.assertOnlyInfo(report)
+        self.assertLacks(audit(self.make("small", name="plain", git_repo=False)),
+                         "DATA_RAW_SCRIPT_UNTRACKED")
+
     def test_site_env_tracked(self):
         root = self.make("large", addons=("hpc",))
         git(root, "add", "-f", "hpc/site.env")
@@ -540,6 +576,7 @@ class EnvTest(AuditTest):
         (root / "default.nix").unlink()
         report = audit(root)
         self.assertHas(report, "ENV_NO_DEFAULT_NIX", path="default.nix", count=1)
+        self.assertLacks(report, "ENV_DEFAULT_SHAPE")
         self.assertLacks(report, "PKG_MISSING_IN_NIX")
 
     def test_env_no_shell_nix(self):
@@ -562,7 +599,10 @@ class EnvTest(AuditTest):
             "    inherit (pkgs.rPackages) here knitr rmarkdown;\n  };\n"
             "in\npkgs.mkShell { buildInputs = rpkgs ++ [ pkgs.R ]; }\n")
         report = audit(root)
-        self.assertHas(report, "ENV_SINGLE_SHELL", path="default.nix", count=1)
+        # One root cause, one finding: the single shell, not also its shape.
+        [f] = self.assertHas(report, "ENV_SINGLE_SHELL", path="default.nix", count=1)
+        self.assertLacks(report, "ENV_DEFAULT_SHAPE")
+        self.assertIn("{ system ? builtins.currentSystem }:", f.fix)
         # The package list of such a file is still read.
         self.assertLacks(report, "PKG_MISSING_IN_NIX")
         self.assertLacks(report, "PKG_MISSING_IN_DESCRIPTION")
@@ -587,7 +627,56 @@ class EnvTest(AuditTest):
         (root / "flake.nix").write_text("{ outputs = { self }: { }; }\n")
         report = audit(root)
         self.assertHas(report, "ENV_FLAKE_ONLY", path="flake.nix", count=1)
-        self.assertHas(report, "ENV_NO_DEFAULT_NIX")
+        # The flake is the root cause; ENV_FLAKE_ONLY says what to do about it.
+        self.assertLacks(report, "ENV_NO_DEFAULT_NIX")
+        self.assertLacks(report, "ENV_DEFAULT_SHAPE")
+
+    def test_env_flake_wrapper_default_nix(self):
+        root = self.make("small")
+        (root / "flake.nix").write_text("{ outputs = { self }: { }; }\n")
+        (root / "default.nix").write_text(
+            "(import (fetchTarball \"https://example.org/flake-compat.tar.gz\") "
+            "{ src = ./.; }).defaultNix\n")
+        report = audit(root)
+        [f] = self.assertHas(report, "ENV_FLAKE_ONLY", path="flake.nix", count=1)
+        self.assertIn("default.nix", f.message)
+        for code in ("ENV_SINGLE_SHELL", "ENV_DEFAULT_SHAPE", "ENV_NO_DEFAULT_NIX"):
+            self.assertLacks(report, code)
+
+    def test_env_default_shape(self):
+        root = self.make("small")
+        nix = root / "default.nix"
+        base = nix.read_text()
+        header = "{ system ? builtins.currentSystem }:\n"
+        exports = "inherit pkgs rpkgs devOnly system_packages shell;"
+        cases = {
+            "not a function": base.replace(header, ""),
+            "no system argument": base.replace(header, "{ pkgs ? import <nixpkgs> { } }:\n"),
+            "devOnly": base.replace(exports, "inherit pkgs rpkgs system_packages shell;"),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                nix.write_text(text)
+                report = audit(root)
+                [f] = self.assertHas(report, "ENV_DEFAULT_SHAPE", path="default.nix", count=1)
+                self.assertIn(label.split()[-1] if label != "devOnly" else "devOnly",
+                              f.message)
+                self.assertIn("shell.nix", f.message)
+                self.assertLacks(report, "ENV_SINGLE_SHELL")
+        # Every problem of one file in one finding.
+        nix.write_text(base.replace(header, "").replace(exports, "inherit pkgs shell;"))
+        [f] = self.assertHas(audit(root), "ENV_DEFAULT_SHAPE", count=1)
+        for word in ("function", "rpkgs", "devOnly", "system_packages"):
+            self.assertIn(word, f.message)
+
+    def test_env_default_shape_accepts_bindings(self):
+        root = self.make("small")
+        nix = root / "default.nix"
+        nix.write_text(nix.read_text().replace(
+            "inherit pkgs rpkgs devOnly system_packages shell;",
+            "inherit pkgs rpkgs devOnly;\n  system_packages = system_packages;\n"
+            "  shell = shell;"))
+        self.assertLacks(audit(root), "ENV_DEFAULT_SHAPE")
 
     def test_flake_next_to_default_nix_is_fine(self):
         root = self.make("small")

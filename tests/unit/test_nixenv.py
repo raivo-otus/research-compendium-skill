@@ -88,6 +88,21 @@ class NixenvTest(unittest.TestCase):
         self.assertEqual(s.exports, {"pkgs", "rpkgs", "devOnly", "system_packages", "shell"})
         self.assertFalse(s.single_shell)
 
+    def test_env_shape_args(self):
+        self.assertEqual(env_shape(TEMPLATE).args, {"system"})
+        self.assertEqual(env_shape("{ pkgs ? import <nixpkgs> { }, config ? { } }:\n"
+                                   "{ shell = 1; }\n").args, {"pkgs", "config"})
+        self.assertEqual(env_shape(UNMARKED).args, set())
+
+    def test_env_shape_exports_are_top_level_names(self):
+        # Both inherit and name = bindings export a name; names of a nested
+        # attribute set do not.
+        text = ("let pkgs = 1; shell = 2; rpkgs = 3; in\n{\n  inherit pkgs;\n"
+                "  rpkgs = rpkgs; # a comment with x = 1;\n"
+                "  components = { inherit devOnly system_packages; };\n"
+                "  inherit (pkgs) shell;\n}\n")
+        self.assertEqual(env_shape(text).exports, {"pkgs", "rpkgs", "components", "shell"})
+
     def test_env_shape_single_shell(self):
         s = env_shape(UNMARKED)
         self.assertFalse(s.is_function)
