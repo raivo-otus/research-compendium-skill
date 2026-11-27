@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import unittest
+
+from compendium_lib.nixenv import (
+    NoMarkers, add_rpkgs, env_shape, format_rpkgs_block, r_to_nix, read_rpkgs,
+)
+
+TEMPLATE = """{ system ? builtins.currentSystem }:
+let
+  pkgs = import (fetchTarball { url = "https://x/REV.tar.gz"; sha256 = "HASH"; }) { inherit system; };
+  rpkgs = builtins.attrValues {
+    inherit (pkgs.rPackages)
+      # compendium:rpkgs-begin
+      here
+      knitr
+      rmarkdown
+      # compendium:rpkgs-end
+      ;
+  };
+  devOnly = builtins.attrValues { inherit (pkgs.rPackages) languageserver roxygen2; };
+  system_packages = [ pkgs.R pkgs.quarto ];
+  shell = pkgs.mkShell { buildInputs = rpkgs ++ devOnly ++ system_packages; };
+in
+{ inherit pkgs rpkgs devOnly system_packages shell; }
+"""
+
+UNMARKED = """let
+  pkgs = import <nixpkgs> {};
+  a = builtins.attrValues {
+    inherit (pkgs.rPackages)
+      # a comment
+      vegan
+      here
+      ;
+  };
+  b = builtins.attrValues { inherit (pkgs.rPackages) here knitr; };
+in
+pkgs.mkShell { buildInputs = a ++ b; }
+"""
+
+
+class NixenvTest(unittest.TestCase):
+    def test_r_to_nix_dots(self):
+        self.assertEqual(r_to_nix("data.table"), "data_table")
+
+    def test_read_rpkgs_with_markers(self):
+        r = read_rpkgs(TEMPLATE)
+        self.assertTrue(r.marked)
+        self.assertEqual(r.names, ["here", "knitr", "rmarkdown"])
+
+    def test_read_rpkgs_fallback_without_markers(self):
+        r = read_rpkgs(UNMARKED)
+        self.assertFalse(r.marked)
+        self.assertEqual(r.names, ["vegan", "here", "knitr"])
+
+    def test_add_rpkgs_sorted_and_idempotent(self):
+        out = add_rpkgs(TEMPLATE, ["vegan", "Biostrings", "here"])
+        self.assertEqual(read_rpkgs(out).names, ["Biostrings", "here", "knitr", "rmarkdown", "vegan"])
+        self.assertIn("\n      Biostrings\n", out)
+        self.assertEqual(add_rpkgs(out, ["vegan", "here"]), out)
+        self.assertEqual(add_rpkgs(TEMPLATE, []), TEMPLATE)
+
+    def test_add_rpkgs_without_markers_raises(self):
+        with self.assertRaises(NoMarkers):
+            add_rpkgs(UNMARKED, ["x"])
+
+    def test_format_rpkgs_block(self):
+        self.assertEqual(format_rpkgs_block(["b", "A"]), "      A\n      b")
+
+    def test_env_shape_attrset(self):
+        s = env_shape(TEMPLATE)
+        self.assertTrue(s.is_function)
+        self.assertEqual(s.exports, {"pkgs", "rpkgs", "devOnly", "system_packages", "shell"})
+        self.assertFalse(s.single_shell)
+
+    def test_env_shape_single_shell(self):
+        s = env_shape(UNMARKED)
+        self.assertFalse(s.is_function)
+        self.assertTrue(s.single_shell)
+        self.assertTrue(env_shape("let shell = 1; in shell\n").single_shell)
+
+
+if __name__ == "__main__":
+    unittest.main()
