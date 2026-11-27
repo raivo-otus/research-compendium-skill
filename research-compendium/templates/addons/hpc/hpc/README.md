@@ -79,7 +79,9 @@ apptainer exec --cleanenv "${COMPENDIUM_BINDS[@]}" --pwd /work "$COMPENDIUM_SIF"
 
 Always pass `--cleanenv`: without it, variables from the host (such as
 `R_LIBS` or `LD_LIBRARY_PATH` set by loaded modules) reach R inside the
-container.
+container. Apptainer also mounts your home directory, so the image tells R
+to skip `~/.Renviron` and `~/.Rprofile`: settings you made there for the
+cluster's own R do not apply inside the container.
 
 ## Troubleshooting
 

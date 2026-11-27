@@ -9,6 +9,7 @@
 # A login node can differ from the compute nodes (CPU, mounted file systems,
 # modules), so the check runs where the pipeline will.
 set -euo pipefail
+# Arrays are expanded as ${a[@]+"${a[@]}"} for bash 3.2 (see hpc/apptainer.sh).
 
 # sbatch runs a copy of this script, so it cannot find hpc/ next to itself;
 # hpc/submit.sh starts the job in the project root (--chdir).
@@ -20,9 +21,10 @@ if [ -f hpc/site.env ]; then
   # shellcheck source=/dev/null
   . hpc/site.env
 fi
-if [ -n "${SITE_MODULES:-}" ]; then
-  read -r -a modules <<< "$SITE_MODULES"
-  module load "${modules[@]}"
+modules=()
+read -r -a modules <<< "${SITE_MODULES:-}"
+if [ ${#modules[@]} -gt 0 ]; then
+  module load ${modules[@]+"${modules[@]}"}
 fi
 if [ -z "${COMPENDIUM_SIF:-}" ]; then
   echo "error: COMPENDIUM_SIF is not set; copy hpc/site.env.example to hpc/site.env" >&2

@@ -93,6 +93,13 @@ env.pkgs.dockerTools.buildLayeredImage {
       "OMP_NUM_THREADS=1"
       # As in the shell: a personal R library can never be loaded.
       "R_LIBS_USER=/dev/null/disabled-user-library"
+      # R reads ~/.Renviron and ~/.Rprofile at startup, and --cleanenv does
+      # not stop that. Apptainer mounts $HOME (CSC's csc-common-bind mounts
+      # /users too), and cluster users often set R_LIBS_USER in ~/.Renviron
+      # for the site's own R: its packages would come before the image's in
+      # .libPaths(). Empty files instead, so the host's settings never apply.
+      "R_ENVIRON_USER=/dev/null"
+      "R_PROFILE_USER=/dev/null"
       "FONTCONFIG_FILE=${fontsConf}"
       # fontconfig writes its cache there. The default, ~/.cache, is not
       # writable when the container runs as a user without a home (HOME=/).

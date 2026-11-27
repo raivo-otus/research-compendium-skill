@@ -90,7 +90,12 @@ class NewLargeTest(TmpDirTest):
                   '"R_LIBS_USER=/dev/null/disabled-user-library"', '"FONTCONFIG_FILE=',
                   '"XDG_CACHE_HOME=/tmp/.cache"', '"SSL_CERT_FILE=',
                   # nixpkgs' Quarto defaults to its own R, which lacks the project's packages.
-                  '"QUARTO_R=${rEnv}/bin/R"'):
+                  '"QUARTO_R=${rEnv}/bin/R"',
+                  # Apptainer mounts the host home: R must not read ~/.Renviron or
+                  # ~/.Rprofile there (R21).
+                  '"R_ENVIRON_USER=/dev/null"', '"R_PROFILE_USER=/dev/null"',
+                  # rEnv wraps default.nix's R; both would claim bin/R.
+                  "builtins.filter (p: p != env.pkgs.R) env.system_packages"):
             self.assertIn(s, t)
 
     def test_pipeline_template(self):

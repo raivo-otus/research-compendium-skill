@@ -16,6 +16,7 @@
 # partition, time, cores and memory are passed here as sbatch options. The
 # job scripts keep only what is the same on every site.
 set -euo pipefail
+# Arrays are expanded as ${a[@]+"${a[@]}"} for bash 3.2 (see hpc/apptainer.sh).
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=apptainer.sh
@@ -101,24 +102,24 @@ run() {
   if [ "$dry_run" = 1 ]; then compendium_show "$@"; else "$@"; fi
 }
 
-check_job=(sbatch "${opts[@]}" --job-name="{{package}}-check" hpc/check.sbatch)
-pipeline_job=(sbatch "${opts[@]}" --job-name="{{package}}-pipeline")
+check_args=(${opts[@]+"${opts[@]}"} --job-name="{{package}}-check" hpc/check.sbatch)
+pipeline_args=(${opts[@]+"${opts[@]}"} --job-name="{{package}}-pipeline")
 
 case $mode in
   check)
-    run "${check_job[@]}"
+    run sbatch ${check_args[@]+"${check_args[@]}"}
     ;;
   pipeline)
-    run "${pipeline_job[@]}" hpc/pipeline.sbatch ${targets[@]+"${targets[@]}"}
+    run sbatch ${pipeline_args[@]+"${pipeline_args[@]}"} hpc/pipeline.sbatch \
+      ${targets[@]+"${targets[@]}"}
     ;;
   all)
     # --parsable makes sbatch print only the job id ("id" or "id;cluster").
-    check_job=(sbatch --parsable "${check_job[@]:1}")
     if [ "$dry_run" = 1 ]; then
-      compendium_show "${check_job[@]}"
+      compendium_show sbatch --parsable ${check_args[@]+"${check_args[@]}"}
       job="<check-job-id>"
     else
-      job=$("${check_job[@]}")
+      job=$(sbatch --parsable ${check_args[@]+"${check_args[@]}"})
       job=${job%%;*}
       [[ $job =~ ^[0-9]+$ ]] || die "sbatch printed no job id: $job"
       echo "Submitted check job $job"
@@ -126,7 +127,7 @@ case $mode in
     # afterok: the pipeline starts only if the check job succeeded.
     # --kill-on-invalid-dep: if the check fails, SLURM cancels the pipeline
     # job instead of leaving it pending for ever.
-    run "${pipeline_job[@]}" --dependency=afterok:"$job" --kill-on-invalid-dep=yes \
+    run sbatch ${pipeline_args[@]+"${pipeline_args[@]}"} --dependency=afterok:"$job" --kill-on-invalid-dep=yes \
       hpc/pipeline.sbatch ${targets[@]+"${targets[@]}"}
     ;;
 esac

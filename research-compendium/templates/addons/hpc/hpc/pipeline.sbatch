@@ -16,6 +16,7 @@
 #
 # COMPENDIUM_DRY_RUN=1 prints the commands instead of running them.
 set -euo pipefail
+# Arrays are expanded as ${a[@]+"${a[@]}"} for bash 3.2 (see hpc/apptainer.sh).
 
 # sbatch runs a copy of this script, so it cannot find hpc/ next to itself;
 # hpc/submit.sh starts the job in the project root (--chdir).
@@ -43,9 +44,10 @@ for t in "$@"; do
   fi
 done
 
-if [ -n "${SITE_MODULES:-}" ]; then
-  read -r -a modules <<< "$SITE_MODULES"
-  run module load "${modules[@]}"
+modules=()
+read -r -a modules <<< "${SITE_MODULES:-}"
+if [ ${#modules[@]} -gt 0 ]; then
+  run module load ${modules[@]+"${modules[@]}"}
 fi
 
 # workers x threads per worker = the cores of the job. One BLAS/OpenMP
@@ -75,7 +77,7 @@ if [ "${COMPENDIUM_DRY_RUN:-0}" != 1 ] && [ ! -f "$sif" ]; then
 fi
 
 compendium_binds "$PWD"
-cmd=(apptainer run --cleanenv "${COMPENDIUM_BINDS[@]}" --pwd /work
+cmd=(apptainer run --cleanenv ${COMPENDIUM_BINDS[@]+"${COMPENDIUM_BINDS[@]}"} --pwd /work
   --env "COMPENDIUM_WORKERS=$workers" --env "OMP_NUM_THREADS=$threads" "$sif")
 # Without arguments the image runs its default command, targets::tar_make().
 # Target names go in bare (tar_make() selects them like dplyr::select()):
@@ -88,4 +90,4 @@ if [ $# -gt 0 ]; then
 fi
 
 echo "pipeline: $workers workers x $threads threads on $cores cores, image $sif"
-run "${cmd[@]}"
+run ${cmd[@]+"${cmd[@]}"}

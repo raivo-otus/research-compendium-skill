@@ -378,6 +378,69 @@ class AddonTemplateTest(unittest.TestCase):
         self.assertRegex(body, r"uses: actions/checkout@v\d+")
 
 
+# hpc/sync.sh (and the others, when run by hand) may run on macOS, whose
+# /bin/bash is 3.2. Constructs from bash 4.0 and later, with the version
+# that brought them:
+BASH4_CONSTRUCTS = {
+    r"\bmapfile\b|\breadarray\b": "mapfile/readarray (4.0)",
+    r"\b(?:declare|local|typeset)\s+-\w*A": "associative arrays (4.0)",
+    r"\b(?:declare|local|typeset)\s+-\w*n\b": "namerefs (4.3)",
+    r"\$\{[A-Za-z_]\w*(?:\[[^]]*\])?(?:\^\^?|,,?)\}": "case conversion ${v,,} ${v^^} (4.0)",
+    r"\[\[\s+-v\s": "[[ -v ]] (4.2)",
+    r"\|&": "|& (4.0)",
+    r";;?&": ";& and ;;& in case (4.0)",
+    r"&>>": "&>> (4.0)",
+    r"\$\{[A-Za-z_]\w*\[\s*-\d+\s*\]\}": "negative array index (4.3)",
+    r"\$\{[A-Za-z_]\w*@[QEPAKaULuk]\}": "${v@Q} transformations (4.4)",
+    r"\bprintf\s+-v\s+\w+\[": "printf -v into an array element (4.1)",
+    r"\bcoproc\b|\bwait\s+-n\b|\$BASHPID|\$EPOCH\w+": "coproc, wait -n, BASHPID, EPOCH* (4.0+)",
+    r"shopt\s+-s\s+(?:globstar|lastpipe|autocd)": "shopt globstar/lastpipe/autocd (4.0+)",
+}
+# "${a[@]}" (or a slice of it) where the array may be empty.
+ARRAY_EXPANSION = re.compile(r'"\$\{([A-Za-z_]\w*)\[[@*]\][^}]*\}"')
+
+
+class HpcBashCompatTest(unittest.TestCase):
+    """Static checks: no running bash 3.2 here (the macOS CI job runs the
+    script tests with it)."""
+
+    def scripts(self):
+        d = TEMPLATES / "addons/hpc/hpc"
+        files = sorted(d.glob("*.sh")) + sorted(d.glob("*.sbatch"))
+        self.assertGreaterEqual(len(files), 7)
+        for path in files:
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                if not line.lstrip().startswith("#"):
+                    yield "%s:%d" % (path.name, n), line
+
+    def test_no_bash4_constructs(self):
+        for where, line in self.scripts():
+            for pattern, what in BASH4_CONSTRUCTS.items():
+                self.assertIsNone(re.search(pattern, line), "%s uses %s: %s" % (where, what, line))
+
+    def test_construct_patterns_match_examples(self):
+        examples = ["mapfile -t lines < f", "declare -A map", "local -n ref=x", 'x="${v,,}"',
+                    'x="${v^^}"', "[[ -v name ]]", "a |& b", "  x) foo ;&", "  x) foo ;;&",
+                    "cmd &>> log", 'x="${a[-1]}"', 'x="${v@Q}"', "printf -v a[0] x",
+                    "wait -n", "shopt -s globstar"]
+        for line in examples:
+            self.assertTrue(any(re.search(p, line) for p in BASH4_CONSTRUCTS), line)
+        for line in ['echo "${names:+, }"', 'x=${a[@]+"${a[@]}"}', "n=${#a[@]}", "a && b"]:
+            self.assertFalse(any(re.search(p, line) for p in BASH4_CONSTRUCTS), line)
+
+    def test_array_expansions_are_guarded(self):
+        # Under set -u, bash before 4.4 reports "${a[@]}" as an unbound
+        # variable when a is empty. Every expansion is written
+        # ${a[@]+"${a[@]}"}, which expands to nothing for an empty array.
+        # The rule covers every array, not only those that can be empty
+        # today, so a later edit cannot reintroduce the bug unnoticed.
+        for where, line in self.scripts():
+            for m in ARRAY_EXPANSION.finditer(line):
+                guard = "${%s[@]+" % m.group(1)
+                self.assertTrue(line[:m.start()].endswith(guard),
+                                "%s: unguarded %s" % (where, m.group(0)))
+
+
 class HpcScriptTest(AddonTestBase):
     """A large compendium with the hpc add-on (CSC profile) and a site.env."""
 
@@ -581,6 +644,17 @@ class HpcScriptTest(AddonTestBase):
                                      "examplepkg.sif"), cmd)
         bad = bash(["hpc/pipeline.sbatch", "a b"], self.root, COMPENDIUM_DRY_RUN="1")
         self.assertEqual(bad.returncode, 2)
+
+    def test_pipeline_modules(self):
+        self.set_site(SITE_BIND_CMD="", SITE_MODULES="apptainer/1.5 squashfs")
+        r = bash(["hpc/pipeline.sbatch"], self.root, COMPENDIUM_DRY_RUN="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("module load apptainer/1.5 squashfs\n", r.stdout)
+        # Only blanks: no modules, and no empty-array error.
+        self.set_site(SITE_MODULES="   ")
+        r = bash(["hpc/pipeline.sbatch"], self.root, COMPENDIUM_DRY_RUN="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("module load", r.stdout)
 
     def test_pipeline_missing_bind_command_fails(self):
         # The CSC profile's csc-common-bind exists only on CSC machines.

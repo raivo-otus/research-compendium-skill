@@ -15,7 +15,9 @@
 # and R may load other packages than the image's. Pass what the container
 # needs explicitly with --env instead.
 #
-# Written for bash 3.2 and later (macOS still ships 3.2 as /bin/bash).
+# Written for bash 3.2 and later (macOS still ships 3.2 as /bin/bash). The
+# scripts expand arrays as ${a[@]+"${a[@]}"}: under set -u, bash before 4.4
+# calls "${a[@]}" of an empty array an unbound variable.
 
 # compendium_binds PROJECT_DIR
 #

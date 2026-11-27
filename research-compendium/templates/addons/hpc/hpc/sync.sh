@@ -26,6 +26,7 @@
 # rsync never deletes anything here, and --update keeps files that are newer
 # on the receiving side, so pull does not undo edits made since the push.
 set -euo pipefail
+# Arrays are expanded as ${a[@]+"${a[@]}"} for bash 3.2 (see hpc/apptainer.sh).
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=apptainer.sh
@@ -86,19 +87,19 @@ esac
 excludes=(--exclude=/.git/ --exclude=/result "--exclude=/result-*" "--exclude=*.sif"
   --exclude=/.direnv/ --exclude=/hpc/site.env)
 if [ "$with_data" = 0 ]; then
-  excludes=(--exclude=/data/ --exclude=/data-raw/ "${excludes[@]}")
+  excludes=(--exclude=/data/ --exclude=/data-raw/ ${excludes[@]+"${excludes[@]}"})
 fi
 
 remote=$SITE_HOST:$SITE_REMOTE_DIR/
 if [ "$direction" = push ]; then
-  cmd=(rsync -av --update "${excludes[@]}" "$root/" "$remote")
+  cmd=(rsync -av --update ${excludes[@]+"${excludes[@]}"} "$root/" "$remote")
 else
-  cmd=(rsync -av --update "${excludes[@]}" "$remote" "$root/")
+  cmd=(rsync -av --update ${excludes[@]+"${excludes[@]}"} "$remote" "$root/")
 fi
 
 if [ "$dry_run" = 1 ]; then
-  compendium_show "${cmd[@]}"
+  compendium_show ${cmd[@]+"${cmd[@]}"}
 else
   command -v rsync >/dev/null 2>&1 || die "rsync not found"
-  "${cmd[@]}"
+  ${cmd[@]+"${cmd[@]}"}
 fi

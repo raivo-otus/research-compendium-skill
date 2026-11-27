@@ -12,6 +12,7 @@
 # run it wherever apptainer works, for example right after hpc/build_sif.sh.
 # Every check runs; the exit status is 1 if any of them failed.
 set -uo pipefail # no -e: run every check, then report
+# Arrays are expanded as ${a[@]+"${a[@]}"} for bash 3.2 (see hpc/apptainer.sh).
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [ $# -ne 1 ]; then
@@ -36,7 +37,7 @@ fi
 compendium_binds "$root" || exit 2
 
 in_image() {
-  apptainer exec --cleanenv "${COMPENDIUM_BINDS[@]}" --pwd /work "$sif" "$@"
+  apptainer exec --cleanenv ${COMPENDIUM_BINDS[@]+"${COMPENDIUM_BINDS[@]}"} --pwd /work "$sif" "$@"
 }
 
 failed=0
