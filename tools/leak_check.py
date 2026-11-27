@@ -3,7 +3,7 @@
 
 Usage: leak_check.py (--staged | --tree | --history) [--denylist PATH | --no-denylist]
 
-Exit 0 when clean, 1 with one line per hit: PATH:LINE: RULE: <masked excerpt>.
+Exit 0 when clean, 2 on errors (git failure, missing explicit denylist), 1 with one line per hit: PATH:LINE: RULE: <masked excerpt>.
 Lines containing the allow marker are skipped. Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -87,18 +87,44 @@ def scan_text(text: str, path: str, rules: dict, first_line: int = 1) -> list:
     return hits
 
 
+class GitError(Exception):
+    """A git command failed; reported on stderr with exit status 2."""
+
+
 def _git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-c", "core.quotepath=off", *args],
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
+def _git_ok(*args: str) -> str:
+    r = _git(*args)
+    if r.returncode != 0:
+        raise GitError("git " + " ".join(args[:2]) + " failed: " + (r.stderr.strip() or "no output"))
+    return r.stdout
+
+
+# Fixed prefixes so user config (diff.noprefix, diff.mnemonicPrefix) cannot change headers.
+_DIFF_OPTS = ("-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+
+
 def _scan_patch(patch: str, rules: dict, prefix: str = "") -> list:
-    """Scan added lines of a -U0 unified diff."""
-    hits, path, lineno = [], None, 0
+    """Scan added lines of a -U0 unified diff.
+
+    File headers (--- / +++) are only recognised between a "diff --git" line and
+    the first hunk, so content lines that look like headers are scanned as content.
+    """
+    hits, path, lineno, in_header = [], None, 0, False
     for line in patch.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
-        elif line.startswith("@@"):
+        if line.startswith("diff --git "):
+            in_header, path = True, None
+        elif in_header:
+            if line.startswith("+++ "):
+                path = line[6:] if line.startswith("+++ b/") else None
+            elif line.startswith("@@"):
+                in_header = False
+        if in_header:
+            continue
+        if line.startswith("@@"):
             m = re.match(r"@@ -\S+ \+(\d+)", line)
             lineno = int(m.group(1)) if m else 0
         elif line.startswith("+") and path is not None:
@@ -108,13 +134,12 @@ def _scan_patch(patch: str, rules: dict, prefix: str = "") -> list:
 
 
 def scan_staged(rules: dict) -> list:
-    r = _git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff")
-    return _scan_patch(r.stdout, rules)
+    return _scan_patch(_git_ok("diff", "--cached", *_DIFF_OPTS), rules)
 
 
 def scan_tree(rules: dict) -> list:
     hits = []
-    for rel in _git("ls-files").stdout.splitlines():
+    for rel in _git_ok("ls-files").splitlines():
         try:
             data = Path(rel).read_bytes()
         except OSError:
@@ -126,18 +151,19 @@ def scan_tree(rules: dict) -> list:
 
 
 def scan_history(rules: dict) -> list:
+    _git_ok("rev-parse", "--git-dir")
+    if _git("rev-parse", "--verify", "-q", "HEAD").returncode != 0 and \
+            not _git_ok("for-each-ref", "--count=1").strip():
+        return []  # no commits yet: nothing to scan
     hits = []
-    r = _git("log", "--all", "--no-color", "--format=%H%x00%B%x01")
-    if r.returncode != 0:
-        return hits
-    for entry in r.stdout.split("\x01"):
+    for entry in _git_ok("log", "--all", "--no-color", "--format=%H%x00%B%x01").split("\x01"):
         entry = entry.strip("\n")
         if "\x00" not in entry:
             continue
         sha, body = entry.split("\x00", 1)
         hits += scan_text(body, f"{sha[:8]}:message", rules)
-    r = _git("log", "--all", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x02%H")
-    for chunk in r.stdout.split("\x02"):
+    out = _git_ok("log", "--all", "-p", *_DIFF_OPTS, "--format=%x02%H")
+    for chunk in out.split("\x02"):
         if not chunk.strip():
             continue
         sha, _, patch = chunk.partition("\n")
@@ -156,17 +182,22 @@ def main(argv=None) -> int:
     dl.add_argument("--no-denylist", action="store_true", help="generic rules only")
     args = ap.parse_args(argv)
 
-    terms = []
-    if not args.no_denylist:
-        path = args.denylist
-        if path is None:
-            top = _git("rev-parse", "--show-toplevel").stdout.strip()
-            path = Path(top or ".") / ".leak-denylist"
-        terms = load_denylist(path)
-    rules = build_rules(terms)
-
-    scan = scan_staged if args.staged else scan_tree if args.tree else scan_history
-    hits = scan(rules)
+    try:
+        terms = []
+        if not args.no_denylist:
+            path = args.denylist
+            if path is None:
+                top = _git("rev-parse", "--show-toplevel").stdout.strip()
+                path = Path(top or ".") / ".leak-denylist"
+            elif not path.is_file():
+                raise GitError(f"denylist not found: {path}")
+            terms = load_denylist(path)
+        rules = build_rules(terms)
+        scan = scan_staged if args.staged else scan_tree if args.tree else scan_history
+        hits = scan(rules)
+    except GitError as e:
+        print(f"leak_check: error: {e}", file=sys.stderr)
+        return 2
     for h in hits:
         print(h.format())
     return 1 if hits else 0

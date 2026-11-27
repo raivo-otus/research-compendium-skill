@@ -155,6 +155,41 @@ class GitModes(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("message", r.stdout)
 
+    def test_diff_prefix_config_does_not_hide_hits(self):
+        git(self.repo, "config", "diff.noprefix", "true")
+        git(self.repo, "config", "diff.mnemonicPrefix", "true")
+        (self.repo / "a.txt").write_text("SecretCohort\n")
+        git(self.repo, "add", "-A")
+        r = run_tool(self.repo, "--staged", "--denylist", str(self.denylist))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a.txt:1:", r.stdout)
+        git(self.repo, "commit", "-q", "-m", "add")
+        r = run_tool(self.repo, "--history", "--denylist", str(self.denylist))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_content_line_like_header_is_scanned_as_content(self):
+        (self.repo / "a.txt").write_text("++ not a header\nSecretCohort\n")
+        git(self.repo, "add", "-A")
+        r = run_tool(self.repo, "--staged", "--denylist", str(self.denylist))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a.txt:2: denylist:", r.stdout)
+
+    def test_non_repo_is_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            for mode in ("--staged", "--tree", "--history"):
+                r = run_tool(d, mode, "--no-denylist")
+                self.assertEqual(r.returncode, 2, mode + r.stdout + r.stderr)
+                self.assertIn("error", r.stderr)
+
+    def test_explicit_missing_denylist_is_error(self):
+        r = run_tool(self.repo, "--tree", "--denylist", "/nonexistent")
+        self.assertEqual(r.returncode, 2)
+
+    def test_default_missing_denylist_is_tolerated(self):
+        (self.repo / "a.txt").write_text("fine\n")
+        git(self.repo, "add", "-A")
+        self.assertEqual(run_tool(self.repo, "--tree").returncode, 0)
+
     def test_history_mode_empty_repo_is_clean(self):
         r = run_tool(self.repo, "--history", "--denylist", str(self.denylist))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

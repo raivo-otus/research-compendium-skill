@@ -3,7 +3,8 @@
 .leak-denylist
 /.superpowers/
 __pycache__/
-result*
+/result
+/result-*
 *.sif
 *.tar.gz
 /e2e-work/
