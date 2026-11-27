@@ -4,6 +4,7 @@
 Usage:
   compendium.py new PATH --size {small,medium,large} --name PKG --title TITLE
                 --author-given GIVEN --author-family FAMILY [--author-email EMAIL]
+  compendium.py grow PATH --to {medium,large}
 
 Exit status: 0 on success, 2 on a usage error or when files would be
 overwritten (nothing is written then; the existing paths are printed).
@@ -19,6 +20,7 @@ from typing import List, Optional
 # Import compendium_lib from next to this file, also under `python3 -P/-I`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from compendium_lib import grow as grow_mod  # noqa: E402
 from compendium_lib import scaffold  # noqa: E402
 from compendium_lib.render import ConflictError  # noqa: E402
 from compendium_lib.sizes import SIZES  # noqa: E402
@@ -63,6 +65,25 @@ def cmd_new(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_grow(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    try:
+        res = grow_mod.grow(root, args.to)
+    except (ValueError, OSError) as e:  # MissingLayer is a ValueError
+        return _error(str(e))
+    for p in res.added:
+        print("added %s" % p.relative_to(root).as_posix())
+    for p in res.skipped:
+        print("skipped %s (already exists, kept as is)" % p.relative_to(root).as_posix())
+    if res.packages_added:
+        print("packages added to DESCRIPTION: %s" % ", ".join(res.packages_added))
+    print("default.nix %s" % ("updated" if res.nix_edited else "not changed"))
+    print("size is now %s\n\nManual steps:" % args.to)
+    for i, step in enumerate(res.manual_steps, 1):
+        print("  %d. %s" % (i, step))
+    return 0
+
+
 def _quote(s: str) -> str:
     return "'%s'" % s.replace("'", "'\\''") if any(c in s for c in " '\"$`\\") else s
 
@@ -88,6 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--author-email", metavar="EMAIL",
                      help="maintainer e-mail; R CMD check needs one for medium and large")
     new.set_defaults(func=cmd_new)
+
+    grow = sub.add_parser("grow", help="move a compendium up to a larger size",
+                          description="Add the files and packages of the larger size to the "
+                                      "compendium in PATH. Never overwrites an existing file.")
+    grow.add_argument("path", metavar="PATH")
+    grow.add_argument("--to", required=True, choices=SIZES[1:])
+    grow.set_defaults(func=cmd_grow)
     return parser
 
 

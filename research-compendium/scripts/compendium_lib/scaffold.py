@@ -65,6 +65,10 @@ LAYOUT_TREES: Dict[str, str] = {
 }
 
 
+# Documentation is generated from roxygen comments in R/ (medium and up).
+ROXYGEN_FIELD = "Roxygen: list(markdown = TRUE)"
+
+
 class MissingLayer(ValueError):
     """The templates for a size layer are not installed."""
 
@@ -128,7 +132,7 @@ def build_values(
         "nixpkgs_sha256": pin["sha256"],
         "imports_field": format_pkg_field("Imports", imports),
         "suggests_field": format_pkg_field("Suggests", suggests),
-        "roxygen_field": "",
+        "roxygen_field": ROXYGEN_FIELD if size != "small" else "",
         "rpkgs_block": format_rpkgs_block(r_to_nix(p) for p in imports + suggests),
         "layout_tree": LAYOUT_TREES[size],
     }

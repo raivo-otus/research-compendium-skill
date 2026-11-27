@@ -1,0 +1,5 @@
+# NOTEs that R CMD check may print for a medium or large compendium scaffold.
+# One regular expression per line, matched against the first line of each NOTE
+# in 00check.log. Blank lines and lines starting with # are ignored.
+# Add an entry only for a NOTE that cannot be avoided, with a # line above it
+# saying why. ERRORs and WARNINGs are never allowed.

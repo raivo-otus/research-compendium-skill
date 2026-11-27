@@ -1,0 +1,16 @@
+---
+title: "Summarise the data"
+format: html
+---
+
+<!-- Notebooks call the functions in R/ instead of repeating code. Quarto
+     runs R from this notebook's folder, so the project is found with
+     here::here() (it looks for DESCRIPTION). load_all() reads R/ from source,
+     so edits to a function show up on the next render without installing the
+     package. -->
+
+```{r}
+pkgload::load_all(here::here(), quiet = TRUE)
+dataset <- readRDS(here::here("data", "dataset.rds"))
+object_summary(dataset)
+```
