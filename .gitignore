@@ -1,0 +1,4 @@
+# Private, local-only notes (never commit)
+*.local.md
+.leak-denylist
+/.superpowers/
