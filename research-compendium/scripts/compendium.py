@@ -7,14 +7,18 @@ Usage:
                 [--addons ci,manuscript,sharing,hpc] [--profile {generic-slurm,csc}] [--demo]
   compendium.py grow PATH --to {medium,large}
   compendium.py add PATH {ci,manuscript,sharing,hpc} [--profile {generic-slurm,csc}]
+  compendium.py adopt PATH --size {small,medium,large}
+  compendium.py audit PATH [--json]
 
 Exit status: 0 on success, 2 on a usage error or when files would be
 overwritten (nothing is written then; the existing paths are printed).
+audit exits 1 when it finds an error (warnings and info alone give 0).
 Python 3.9+, standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -23,6 +27,8 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from compendium_lib import addons as addons_mod  # noqa: E402
+from compendium_lib import audit as audit_mod  # noqa: E402
+from compendium_lib import description  # noqa: E402
 from compendium_lib import grow as grow_mod  # noqa: E402
 from compendium_lib import scaffold  # noqa: E402
 from compendium_lib.render import ConflictError  # noqa: E402
@@ -117,6 +123,53 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_adopt(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    desc = root / "DESCRIPTION"
+    if not desc.is_file():
+        return _error("%s has no DESCRIPTION; adopt records the size of a project that has "
+                      "one. Create it first (Package, Title, Imports, Suggests, ...)." % root)
+    try:
+        description.set_size(desc, args.size)
+    except OSError as e:
+        return _error(str(e))
+    print("%s: %s written to %s" % (description.SIZE_FIELD, args.size, desc))
+    print("Next: compendium.py audit %s" % _quote(str(root)))
+    return 0
+
+
+def _plural(n: int, word: str) -> str:
+    return "%d %s%s" % (n, word, "" if n == 1 or word == "info" else "s")
+
+
+def format_report(report: audit_mod.AuditReport) -> str:
+    lines = ["size: %s (%s)" % (report.size, report.size_source), ""]
+    for f in report.findings:
+        lines.append("%-8s %s%s" % (f.severity, f.code, "  " + f.path if f.path else ""))
+        lines.append("         %s" % f.message)
+        lines.append("         fix: %s" % f.fix)
+        lines.append("")
+    counts = {s: sum(f.severity == s for f in report.findings)
+              for s in ("error", "warning", "info")}
+    if report.findings:
+        lines.append(", ".join(_plural(counts[s], s) for s in ("error", "warning", "info")))
+    else:
+        lines.append("no findings")
+    return "\n".join(lines)
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    try:
+        report = audit_mod.audit(Path(args.path))
+    except ValueError as e:
+        return _error(str(e))
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        print(format_report(report))
+    return 1 if report.has_errors else 0
+
+
 def _quote(s: str) -> str:
     return "'%s'" % s.replace("'", "'\\''") if any(c in s for c in " '\"$`\\") else s
 
@@ -166,6 +219,24 @@ def build_parser() -> argparse.ArgumentParser:
                      help="site profile for the hpc add-on (default: generic-slurm); written "
                           "to hpc/site.env.example")
     add.set_defaults(func=cmd_add)
+
+    adopt = sub.add_parser("adopt", help="record the size of an existing project",
+                           description="Write Config/compendium/size into the DESCRIPTION of "
+                                       "the project in PATH and change nothing else. Confirm "
+                                       "the size with the project's owner first.")
+    adopt.add_argument("path", metavar="PATH")
+    adopt.add_argument("--size", required=True, choices=SIZES)
+    adopt.set_defaults(func=cmd_adopt)
+
+    audit = sub.add_parser("audit", help="check a compendium against the model",
+                           description="Check the project in PATH (read-only): size and "
+                                       "layout, data kept out of git, the Nix environment, "
+                                       "packages, container and targets store. Exit status 1 "
+                                       "when there is an error.")
+    audit.add_argument("path", metavar="PATH")
+    audit.add_argument("--json", action="store_true",
+                       help="print {size, size_source, findings: [...]} as JSON")
+    audit.set_defaults(func=cmd_audit)
     return parser
 
 

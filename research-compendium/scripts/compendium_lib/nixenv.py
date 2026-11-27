@@ -48,12 +48,16 @@ def _names_in(chunk: str) -> List[str]:
     return names
 
 
-_INHERIT_RPKGS = re.compile(r"inherit\s*\(\s*pkgs\.rPackages\s*\)(.*?);", re.S)
+# inherit (pkgs.rPackages) ...; and the same from any set named rPackages: a
+# patched one (rPackages = pkgs.rPackages.override { ... }) or an overlay's
+# final.rPackages.
+_INHERIT_RPKGS = re.compile(r"inherit\s*\(\s*(?:[\w'-]+\.)*rPackages\s*\)(.*?);", re.S)
 
 
 def read_rpkgs(text: str) -> RPkgs:
     """Names between the markers, else (marked=False) the union, in first-seen
-    order, of every ``inherit (pkgs.rPackages) ... ;`` block."""
+    order, of every ``inherit (pkgs.rPackages) ... ;`` block (or one that
+    inherits from another set named ``rPackages``)."""
     lines = text.splitlines()
     span = _marker_lines(lines)
     if span:

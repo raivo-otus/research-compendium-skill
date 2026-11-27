@@ -54,6 +54,16 @@ class NixenvTest(unittest.TestCase):
         self.assertFalse(r.marked)
         self.assertEqual(r.names, ["vegan", "here", "knitr"])
 
+    def test_read_rpkgs_fallback_any_rpackages_set(self):
+        # A patched set (rPackages = pkgs.rPackages.override { ... }) is
+        # inherited from by its own name; an overlay's final.rPackages too.
+        text = ("let rPackages = pkgs.rPackages.override { overrides = { }; };\n"
+                "a = builtins.attrValues { inherit\n  (rPackages)\n  vegan here; };\n"
+                "b = builtins.attrValues { inherit (final.rPackages) knitr; };\n"
+                "c = builtins.attrValues { inherit (pkgs.python3Packages) numpy; };\n"
+                "in a\n")
+        self.assertEqual(read_rpkgs(text).names, ["vegan", "here", "knitr"])
+
     def test_read_rpkgs_fallback_semicolon_in_comment(self):
         text = "inherit (pkgs.rPackages)\n  # a; b\n  vegan\n  here\n  ;\n"
         self.assertEqual(read_rpkgs(text).names, ["vegan", "here"])
