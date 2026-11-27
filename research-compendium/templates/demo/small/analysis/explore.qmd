@@ -1,0 +1,41 @@
+---
+title: "Explore the community data"
+format: html
+---
+
+<!-- Notebooks start from the analysis-ready data in data/ (built by
+     data-raw/make_data.R) and never read the raw files. Quarto runs R from
+     this notebook's folder, so paths are built with here::here(), which
+     finds the project root from DESCRIPTION. -->
+
+## Data
+
+```{r}
+dataset <- readRDS(here::here("data", "dataset.rds"))
+counts <- dataset$counts
+samples <- dataset$samples
+dim(counts)
+table(samples$treatment)
+```
+
+## Alpha diversity
+
+The Shannon index summarises how many species a site has and how evenly the
+counts are spread over them.
+
+```{r}
+shannon <- vegan::diversity(counts, index = "shannon")
+boxplot(shannon ~ samples$treatment, xlab = "Treatment", ylab = "Shannon index")
+```
+
+## Beta diversity and PERMANOVA
+
+Bray-Curtis dissimilarities compare sites by their species counts. PERMANOVA
+asks whether the treatment explains a share of that variation.
+
+```{r}
+bray <- vegan::vegdist(counts, method = "bray")
+# The p-value comes from random permutations: the seed makes it repeatable.
+set.seed(1)
+vegan::adonis2(bray ~ treatment, data = samples, permutations = 999)
+```

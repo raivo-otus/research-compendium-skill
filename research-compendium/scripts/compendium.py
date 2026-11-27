@@ -4,7 +4,7 @@
 Usage:
   compendium.py new PATH --size {small,medium,large} --name PKG --title TITLE
                 --author-given GIVEN --author-family FAMILY [--author-email EMAIL]
-                [--addons ci,manuscript,sharing,hpc] [--profile {generic-slurm,csc}]
+                [--addons ci,manuscript,sharing,hpc] [--profile {generic-slurm,csc}] [--demo]
   compendium.py grow PATH --to {medium,large}
   compendium.py add PATH {ci,manuscript,sharing,hpc} [--profile {generic-slurm,csc}]
 
@@ -26,7 +26,7 @@ from compendium_lib import addons as addons_mod  # noqa: E402
 from compendium_lib import grow as grow_mod  # noqa: E402
 from compendium_lib import scaffold  # noqa: E402
 from compendium_lib.render import ConflictError  # noqa: E402
-from compendium_lib.sizes import ADDONS, PROFILES, SIZES  # noqa: E402
+from compendium_lib.sizes import ADDONS, DEMO_PACKAGES, PROFILES, SIZES  # noqa: E402
 
 
 def _error(msg: str) -> int:
@@ -38,6 +38,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     root = Path(args.path)
     # "ci, sharing" and "ci,,sharing," mean the same; order is kept, repeats dropped.
     addons = list(dict.fromkeys(a.strip() for a in (args.addons or "").split(",") if a.strip()))
+    demo = DEMO_PACKAGES[args.size] if args.demo else None
     try:
         values = scaffold.build_values(
             package=args.name,
@@ -46,9 +47,14 @@ def cmd_new(args: argparse.Namespace) -> int:
             author_family=args.author_family,
             author_email=args.author_email,
             size=args.size,
+            # vegan goes through the same fields as every package, so DESCRIPTION
+            # and default.nix agree.
+            extra_imports=demo.imports if demo else (),
+            extra_suggests=demo.suggests if demo else (),
         )
         created = scaffold.new_compendium(root, size=args.size, values=values,
-                                          addons=addons, profile=args.profile)
+                                          addons=addons, profile=args.profile,
+                                          demo=args.demo)
     except ConflictError as e:
         for p in e.paths:
             print("exists: %s" % p)
@@ -139,6 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="comma-separated add-ons: %s (hpc needs --size large)" % ", ".join(ADDONS))
     new.add_argument("--profile", choices=PROFILES,
                      help="site profile for the hpc add-on (default: generic-slurm)")
+    new.add_argument("--demo", action="store_true",
+                     help="replace the placeholders with a worked example: vegan on synthetic "
+                          "community data")
     new.set_defaults(func=cmd_new)
 
     grow = sub.add_parser("grow", help="move a compendium up to a larger size",

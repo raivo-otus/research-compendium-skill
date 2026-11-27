@@ -10,7 +10,7 @@ from typing import Dict, Iterable, List, Optional, Sequence
 from .description import format_pkg_field
 from .nixenv import format_rpkgs_block, r_to_nix
 from .render import ConflictError, PlannedFile, apply_plan, merge_plans, plan_layer
-from .sizes import layers_for, packages_for
+from .sizes import DEMO_PACKAGES, DEMO_REMOVES, layers_for, packages_for
 
 # <skill>/scripts/compendium_lib/scaffold.py -> <skill>/templates
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
@@ -156,9 +156,14 @@ def _conflicts(plan: List[PlannedFile], root: Path) -> List[Path]:
 
 
 def new_compendium(path: Path, *, size: str, values: Dict[str, str],
-                   addons: Sequence[str] = (), profile: Optional[str] = None) -> List[Path]:
+                   addons: Sequence[str] = (), profile: Optional[str] = None,
+                   demo: bool = False) -> List[Path]:
     """Write every layer up to ``size``, plus the chosen add-ons, into ``path``
     and create an empty data/.
+
+    With ``demo`` the demo layer's files replace the skeleton's placeholders;
+    ``values`` must then come from build_values with the DEMO_PACKAGES of the
+    size as extra packages, so DESCRIPTION and default.nix list them.
 
     Writes nothing and raises ConflictError when any destination exists, or
     ValueError when an add-on, the profile or an add-on's minimum size is wrong.
@@ -173,6 +178,17 @@ def new_compendium(path: Path, *, size: str, values: Dict[str, str],
     if values.get("size") != size:
         raise ValueError("values were built for size %r, not %r" % (values.get("size"), size))
     chosen = addons_mod.check_addons(addons, size=size, profile=profile, hint="use --size %s")
+    if demo:
+        # Like the skeleton, the demo is layered: a large demo needs the
+        # medium demo's functions in R/ and the small demo's data scripts.
+        demo_dirs = [TEMPLATES_DIR / "demo" / layer for layer in layers_for(size)]
+        for d in demo_dirs:
+            if not d.is_dir():
+                raise MissingLayer("size %r has no demo templates in %s" % (size, d))
+        for pkg in DEMO_PACKAGES[size].imports + DEMO_PACKAGES[size].suggests:
+            if pkg not in values["imports_field"] + values["suggests_field"]:
+                raise ValueError("values lack the demo package %r: build them with "
+                                 "build_values(extra_imports/extra_suggests)" % pkg)
     plans = []
     for layer in layers_for(size):
         layer_dir = TEMPLATES_DIR / layer
@@ -182,6 +198,13 @@ def new_compendium(path: Path, *, size: str, values: Dict[str, str],
                 "of the skill cannot scaffold it" % (size, layer, TEMPLATES_DIR)
             )
         plans.append(plan_layer(layer_dir, root, values))
+    if demo:
+        # Placeholders the demo has no counterpart file for are dropped from
+        # the plan, never written and deleted. Demo files that share a path
+        # with a skeleton file replace it in merge_plans.
+        gone = {root / rel for rel in DEMO_REMOVES.get(size, ())}
+        plans = [[pf for pf in plan if pf.dest not in gone] for plan in plans]
+        plans += [plan_layer(d, root, values) for d in demo_dirs]
     # The same files, rendered the same way, as `add` writes later.
     plans += [addons_mod.plan_addon(root, a, values, profile=profile) for a in chosen]
     plan = merge_plans(*plans)

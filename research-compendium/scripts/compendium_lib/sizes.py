@@ -23,6 +23,26 @@ _SUGGESTS: Dict[str, Tuple[str, ...]] = {
     "large": ("crew", "tarchetypes", "targets"),
 }
 
+# The demo layer (worked example on synthetic community data). Not cumulative:
+# only the entry for the chosen size applies. Small notebooks are not package
+# code, so vegan is a Suggests there; medium and large call it from R/.
+DEMO_PACKAGES: Dict[str, PackageSet] = {
+    "small": PackageSet((), ("vegan",)),
+    "medium": PackageSet(("vegan",), ()),
+    "large": PackageSet(("vegan",), ()),
+}
+
+# Skeleton placeholders the demo replaces with files of other names. They are
+# never planned, so they are not written and then deleted.
+_DEMO_PLACEHOLDERS = (
+    "R/object_summary.R", "man/object_summary.Rd",
+    "tests/testthat/test-object_summary.R", "analysis/summary.qmd",
+)
+DEMO_REMOVES: Dict[str, Tuple[str, ...]] = {
+    "medium": _DEMO_PLACEHOLDERS,
+    "large": _DEMO_PLACEHOLDERS,
+}
+
 _FILES: Dict[str, Tuple[str, ...]] = {
     "small": (
         "DESCRIPTION", "README.md", "LICENSE", "default.nix", "shell.nix", ".gitignore",

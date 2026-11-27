@@ -1,0 +1,34 @@
+---
+title: "Explore the community data"
+format: html
+---
+
+<!-- Notebooks call the functions in R/ instead of repeating code. Quarto
+     runs R from this notebook's folder, so the project is found with
+     here::here() (it looks for DESCRIPTION). load_all() reads R/ from source,
+     so edits to a function show up on the next render without installing the
+     package. -->
+
+```{r}
+pkgload::load_all(here::here(), quiet = TRUE)
+dataset <- readRDS(here::here("data", "dataset.rds"))
+counts <- dataset$counts
+samples <- dataset$samples
+table(samples$treatment)
+```
+
+## Alpha diversity
+
+```{r}
+alpha <- alpha_shannon(counts)
+boxplot(alpha$shannon ~ samples$treatment, xlab = "Treatment", ylab = "Shannon index")
+```
+
+## Beta diversity and PERMANOVA
+
+```{r}
+bray <- beta_bray(counts)
+# The p-value comes from random permutations: the seed makes it repeatable.
+set.seed(1)
+test_treatment(bray, samples)
+```

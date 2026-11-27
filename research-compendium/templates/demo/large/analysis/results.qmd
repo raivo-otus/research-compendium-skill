@@ -1,0 +1,27 @@
+---
+title: "Results"
+format: html
+---
+
+<!-- Notebooks read finished results from the pipeline (_targets.R) and do
+     not recompute them: run targets::tar_make() first. tar_read() finds the
+     store through analysis/_targets.yaml, so no path is written here. -->
+
+## Alpha diversity
+
+```{r}
+alpha <- targets::tar_read(alpha)
+samples <- targets::tar_read(dataset)$samples
+# alpha has one row per site, in the order of samples, so match by site ID
+# rather than trusting the row order.
+treatment <- samples$treatment[match(alpha$site, samples$site)]
+boxplot(alpha$shannon ~ treatment, xlab = "Treatment", ylab = "Shannon index")
+```
+
+## Community composition
+
+PERMANOVA of the Bray-Curtis dissimilarities on the treatment.
+
+```{r}
+targets::tar_read(permanova)
+```
