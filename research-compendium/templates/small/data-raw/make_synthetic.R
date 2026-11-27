@@ -32,7 +32,9 @@ if (file.exists(raw_file) &&
   stop(raw_file, " exists and is not the synthetic data; move it out of ",
        "data-raw/ before running this script.", call. = FALSE)
 }
-invisible(file.copy(tmp, raw_file, overwrite = TRUE))
+if (!file.copy(tmp, raw_file, overwrite = TRUE)) {
+  stop("could not write ", raw_file, call. = FALSE)
+}
 message("wrote ", raw_file, " (synthetic, ", n, " rows)")
 
 source("data-raw/make_data.R")

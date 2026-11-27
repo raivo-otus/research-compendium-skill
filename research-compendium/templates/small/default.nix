@@ -21,6 +21,10 @@ let
     sha256 = "{{nixpkgs_sha256}}";
   }) {
     inherit system;
+    # An empty config, so a machine's own nixpkgs settings (NIXPKGS_CONFIG or
+    # ~/.config/nixpkgs/config.nix: allowBroken, packageOverrides, ...) can
+    # never change this environment.
+    config = { };
     overlays = [ quartoPandocFix ];
   };
 

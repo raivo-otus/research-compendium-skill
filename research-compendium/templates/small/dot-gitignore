@@ -38,6 +38,8 @@
 # Rendered output is disposable and can contain individual-level data;
 # results are shared through the manuscript or release assets instead.
 /analysis/*.html
+/analysis/*.pdf
+/analysis/*.docx
 /analysis/*_files/
 /manuscript/*.html
 /manuscript/*.pdf

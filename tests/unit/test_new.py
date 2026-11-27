@@ -128,6 +128,8 @@ class NewSmallTest(TmpDirTest):
         self.assertFalse(shape.single_shell)
         self.assertEqual(shape.exports, {"pkgs", "rpkgs", "devOnly", "system_packages", "shell"})
         self.assertIn('R_LIBS_USER = "/dev/null/disabled-user-library";', text)
+        # Machine-local nixpkgs config (allowBroken, packageOverrides) must not apply.
+        self.assertRegex(text, r"\{\s*inherit system;(?:\s*#[^\n]*)*\s*config = \{ \};")
         shell = (self.root / "shell.nix").read_text()
         self.assertIn("(import ./default.nix { }).shell", shell)
 
@@ -157,6 +159,8 @@ class NewSmallTest(TmpDirTest):
         self.assertIn("set.seed(1)", synth)
         self.assertIn('"data-raw/raw.csv"', synth)
         self.assertIn('source("data-raw/make_data.R")', synth)
+        self.assertNotIn("invisible(file.copy", synth)  # a failed copy must stop the script
+        self.assertIn("if (!file.copy(", synth)
         make = (self.root / "data-raw/make_data.R").read_text()
         self.assertIn('"data-raw/raw.csv"', make)
         self.assertIn('"data/dataset.rds"', make)
@@ -178,6 +182,7 @@ class NewSmallTest(TmpDirTest):
                     "data-raw/notes.txt", "result", "result-image", "analysis/explore.html",
                     "analysis/explore_files/x.js", "_targets/meta/meta", "hpc/site.env",
                     "app.sif", ".direnv/x", "analysis/_freeze/x", "analysis/.quarto/x",
+                    "analysis/explore.pdf", "analysis/explore.docx",
                     "manuscript/manuscript.pdf", "examplepkg_0.0.0.9000.tar.gz",
                     "examplepkg.Rcheck/00check.log", ".Rhistory"):
             self.assertTrue(ignored(rel), rel)
