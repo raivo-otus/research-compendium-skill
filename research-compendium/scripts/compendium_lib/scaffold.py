@@ -81,6 +81,11 @@ def load_pin(templates_dir: Optional[Path] = None) -> Dict[str, str]:
     return pin
 
 
+def image_name(package: str) -> str:
+    """Name of the container image (large): OCI image names must be lower case."""
+    return package.lower()
+
+
 def _check_line(name: str, value: str) -> str:
     if not value or not value.strip() or "\n" in value or "\r" in value:
         raise ValueError("%s must be a non-empty single line, got %r" % (name, value))
@@ -135,6 +140,7 @@ def build_values(
         "roxygen_field": ROXYGEN_FIELD if size != "small" else "",
         "rpkgs_block": format_rpkgs_block(r_to_nix(p) for p in imports + suggests),
         "layout_tree": LAYOUT_TREES[size],
+        "image_name": image_name(package),
     }
 
 

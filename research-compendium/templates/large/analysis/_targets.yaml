@@ -1,0 +1,5 @@
+# Quarto runs R from this folder, and targets reads _targets.yaml from the
+# working directory. This copy points it at the project's store, so notebooks
+# call targets::tar_read() without any path.
+main:
+  store: ../_targets

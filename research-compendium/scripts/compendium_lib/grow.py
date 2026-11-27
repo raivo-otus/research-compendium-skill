@@ -9,13 +9,13 @@ from typing import Dict, List
 from . import description
 from .nixenv import NoMarkers, add_rpkgs, r_to_nix
 from .render import apply_plan, plan_layer
-from .scaffold import ROXYGEN_FIELD, TEMPLATES_DIR, MissingLayer
+from .scaffold import ROXYGEN_FIELD, TEMPLATES_DIR, MissingLayer, image_name
 from .sizes import SIZES, layers_for, packages_for, size_index
 
 ROXYGEN = ROXYGEN_FIELD.split(": ", 1)[1]
 
-# What the tool cannot do for the user, by target size. The large steps are
-# added together with the large templates.
+# What the tool cannot do for the user, by target size. Growing over two sizes
+# lists the steps of each in turn.
 MANUAL_STEPS: Dict[str, List[str]] = {
     "medium": [
         "Move code that several notebooks repeat into documented functions in R/, "
@@ -24,6 +24,20 @@ MANUAL_STEPS: Dict[str, List[str]] = {
         "In notebooks, load the functions with pkgload::load_all(here::here()).",
         "Update the Layout section of README.md (R/, man/, NAMESPACE, tests/).",
         "Leave the shell and re-enter it (nix-shell), so the new packages are available.",
+    ],
+    "large": [
+        "Move the steps that are expensive or shared by several notebooks into functions "
+        "in R/ and targets in _targets.R. The pipeline starts from data_file "
+        "(data/dataset.rds) and never reads data-raw/.",
+        "In the notebooks, replace those computations with targets::tar_read(<target>).",
+        "Leave the shell and re-enter it (nix-shell) so targets and crew are available, "
+        "then run targets::tar_make() and check the steps with targets::tar_manifest(). "
+        "For the graph, targets::tar_visnetwork() needs visNetwork: add it to devOnly in "
+        "default.nix.",
+        "Build the container image with nix-build container.nix -o result-image (on macOS "
+        "this needs a Linux builder; see references/container-and-hpc.md).",
+        "Update the Layout and Running sections of README.md (_targets.R, container.nix, "
+        "run targets::tar_make() before rendering the notebooks).",
     ],
 }
 
@@ -41,13 +55,16 @@ class GrowResult:
 # use no other placeholder.
 def values_from_project(path: Path) -> Dict[str, str]:
     """Render values taken from an existing project: package and title from
-    DESCRIPTION, the current year, and the size recorded there."""
+    DESCRIPTION, the current year, the size recorded there, and the image name
+    derived from the package name."""
     dcf = description.read_dcf(Path(path) / "DESCRIPTION")
+    package = dcf.get("Package", "")
     return {
-        "package": dcf.get("Package", ""),
+        "package": package,
         "title": dcf.get("Title", ""),
         "year": str(datetime.date.today().year),
         "size": dcf.get(description.SIZE_FIELD, ""),
+        "image_name": image_name(package),
     }
 
 

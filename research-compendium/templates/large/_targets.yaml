@@ -1,0 +1,6 @@
+# Where targets keeps its results: _targets/ in the project root, rebuilt by
+# targets::tar_make() and never tracked by git. This is targets' default,
+# written out so it sits next to analysis/_targets.yaml: if the store moves,
+# change both files.
+main:
+  store: _targets

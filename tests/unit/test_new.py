@@ -307,8 +307,9 @@ class BuildValuesTest(unittest.TestCase):
         self.assertEqual(set(v), {
             "package", "title", "authors_r", "license_holder", "year", "size", "nixpkgs_rev",
             "nixpkgs_sha256", "imports_field", "suggests_field", "roxygen_field", "rpkgs_block",
-            "layout_tree",
+            "layout_tree", "image_name",
         })
+        self.assertEqual(v["image_name"], "examplepkg")
         self.assertEqual(v["license_holder"], "Jane Doe")
         self.assertEqual(v["year"], str(datetime.date.today().year))
         self.assertEqual(v["roxygen_field"], "")

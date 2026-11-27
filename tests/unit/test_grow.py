@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import datetime
 import re
+import shutil
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from compendium_lib import grow as grow_mod
 from compendium_lib import scaffold
 from compendium_lib.description import get_size, parse_pkg_list, read_dcf, set_field
 from compendium_lib.grow import MANUAL_STEPS, GrowResult, grow, values_from_project
@@ -94,12 +97,16 @@ class GrowTest(TmpDirTest):
         self.assertEqual(read_dcf(self.root / "DESCRIPTION")["Roxygen"], "list(markdown = FALSE)")
 
     def test_grow_to_missing_layer_is_a_clear_error(self):
-        # large templates arrive with a later task; until then this must not crash.
-        if (TEMPLATES / "large").is_dir():
-            self.skipTest("large templates are installed")
-        with self.assertRaises(scaffold.MissingLayer):
-            grow(self.root, "large")
+        # An install without the large templates must refuse before writing anything.
+        fake = self.tmp / "templates"
+        for layer in ("small", "medium"):
+            shutil.copytree(TEMPLATES / layer, fake / layer)
+        before = tree(self.root)
+        with mock.patch.object(grow_mod, "TEMPLATES_DIR", fake):
+            with self.assertRaises(scaffold.MissingLayer):
+                grow(self.root, "large")
         self.assertEqual(get_size(self.root / "DESCRIPTION"), "small")
+        self.assertEqual(tree(self.root), before)
 
     def test_new_medium_equals_grown_small(self):
         other = self.tmp / "direct"
@@ -127,14 +134,20 @@ class MediumTemplateTest(TmpDirTest):
         self.assertEqual(values_from_project(root), {
             "package": "examplepkg", "title": "An Example Analysis",
             "year": str(datetime.date.today().year), "size": "small",
+            "image_name": "examplepkg",
         })
 
-    def test_medium_templates_render_with_grow_values_only(self):
-        keys = {"package": "examplepkg", "title": "T", "year": "2026", "size": "medium"}
-        files = [p for p in (TEMPLATES / "medium").rglob("*") if p.is_file()]
-        self.assertGreaterEqual(len(files), 6)
-        for p in files:
-            render_text(p.read_text(), keys)  # UnknownPlaceholder would raise
+    def test_layer_templates_render_with_grow_values_only(self):
+        # `grow` can only offer what values_from_project returns, so medium and
+        # large templates may use no other placeholder.
+        root = self.tmp / "proj"
+        run_cli("new", root, *NEW_ARGS)
+        keys = values_from_project(root)
+        for layer, at_least in (("medium", 6), ("large", 5)):
+            files = [p for p in (TEMPLATES / layer).rglob("*") if p.is_file()]
+            self.assertGreaterEqual(len(files), at_least, layer)
+            for p in files:
+                render_text(p.read_text(), keys)  # UnknownPlaceholder would raise
 
     def test_medium_file_set(self):
         got = sorted(p.relative_to(TEMPLATES / "medium").as_posix()

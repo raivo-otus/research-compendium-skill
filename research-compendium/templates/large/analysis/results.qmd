@@ -1,0 +1,12 @@
+---
+title: "Results"
+format: html
+---
+
+<!-- Notebooks read finished results from the pipeline (_targets.R) and do
+     not recompute them: run targets::tar_make() first. tar_read() finds the
+     store through analysis/_targets.yaml, so no path is written here. -->
+
+```{r}
+targets::tar_read(dataset_summary)
+```
