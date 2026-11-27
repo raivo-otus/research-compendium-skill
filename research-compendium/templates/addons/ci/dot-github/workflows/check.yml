@@ -1,0 +1,68 @@
+# Continuous integration (GitHub Actions). On every push and pull request it
+# builds the pinned Nix environment from scratch and runs the analysis from
+# start to end on the synthetic data, so a green check means a fresh clone
+# runs.
+#
+# Real data never reaches CI: it is not in git, and only
+# data-raw/make_synthetic.R runs here. One file serves every size, and keeps
+# working after growing the compendium: the test and pipeline steps run only
+# when tests/ or _targets.R exist.
+name: check
+
+on:
+  push:
+  pull_request:
+
+# The workflow only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      # default.nix fetches its own pinned nixpkgs, so the runner has no
+      # <nixpkgs> on NIX_PATH. nix-shell would look there for an interactive
+      # bash and print an error trace before falling back to the runner's
+      # bash; this makes it use that bash directly.
+      NIX_BUILD_SHELL: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs Nix from nixos.org (with flakes enabled, which plain
+      # nix-shell ignores). Pinned by release tag; checked on 2026-11-27
+      # (v32.1.0, Nix 2.36).
+      - uses: cachix/install-nix-action@v32
+
+      # The first build downloads R, the R packages and Quarto (a few GB) from
+      # the NixOS binary cache, and builds what it lacks: this step shows how
+      # long the environment takes.
+      - name: Build the environment
+        run: nix-shell --run "R --version"
+
+      - name: Make the synthetic data
+        run: nix-shell --run "Rscript data-raw/make_synthetic.R"
+
+      - name: Run the tests (medium and large)
+        run: if [ -d tests ]; then nix-shell --run "Rscript -e 'testthat::test_local()'"; fi
+
+      - name: Run the pipeline (large)
+        run: if [ -f _targets.R ]; then nix-shell --run "Rscript -e 'targets::tar_make()'"; fi
+
+      # The notebooks are rendered by hand, outside the pipeline, as in the
+      # README. In a large compendium they read the store through
+      # analysis/_targets.yaml, which targets looks for in the working
+      # directory: render from analysis/.
+      - name: Render the notebooks
+        run: |
+          # $QMD passes the file name to the shell inside nix-shell, which
+          # expands it: hence the single quotes.
+          # shellcheck disable=SC2016
+          for qmd in analysis/*.qmd; do
+            [ -e "$qmd" ] || continue
+            if [ -f analysis/_targets.yaml ]; then
+              QMD=$(basename "$qmd") nix-shell --run 'cd analysis && quarto render "$QMD"'
+            else
+              QMD=$qmd nix-shell --run 'quarto render "$QMD"'
+            fi
+          done

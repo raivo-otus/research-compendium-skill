@@ -1,0 +1,14 @@
+{
+  "title": "{{title}}",
+  "upload_type": "software",
+  "description": "Research compendium: the data preparation, analysis code, notebooks and pinned software environment behind one piece of research. The data itself is not included; README.md says how to obtain it.",
+  "creators": [
+    {
+      "name": "EDIT-ME family name, given names",
+      "orcid": "EDIT-ME",
+      "affiliation": "EDIT-ME affiliation"
+    }
+  ],
+  "license": "mit",
+  "keywords": ["research compendium", "reproducibility"]
+}

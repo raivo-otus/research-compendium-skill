@@ -1,0 +1,32 @@
+# How to cite this compendium, in the Citation File Format
+# (https://citation-file-format.github.io/). GitHub shows a "Cite this
+# repository" button from it.
+#
+# Replace every EDIT-ME value before the first release: authors cannot be
+# filled in automatically. The EDIT-ME values are invalid on purpose, so a
+# validator (and the GitHub button) reports any that are left.
+# Zenodo describes an archived release from .zenodo.json and ignores this
+# file when both exist, so keep the authors in the two files in step.
+cff-version: 1.2.0
+message: "If you use this compendium, please cite it as below, together with the paper it belongs to."
+type: software
+title: "{{title}}"
+authors:
+  # One entry per author, in citation order. Remove the orcid line of an
+  # author without an ORCID iD.
+  - family-names: "EDIT-ME family name"
+    given-names: "EDIT-ME given names"
+    orcid: "https://orcid.org/EDIT-ME"
+    affiliation: "EDIT-ME affiliation"
+# The licence of the code (LICENSE.md). Data, text and figures are licensed
+# separately (see README.md).
+license: MIT
+keywords:
+  - research compendium
+  - reproducibility
+# Add these when you make a release; the DOI comes from Zenodo after the
+# release is archived.
+# version: "1.0.0"
+# date-released: "{{year}}-MM-DD"
+# doi: "10.5281/zenodo.<number>"
+# repository-code: "https://github.com/<owner>/<repository>"

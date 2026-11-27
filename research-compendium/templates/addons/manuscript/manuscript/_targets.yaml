@@ -1,0 +1,7 @@
+# Used once the compendium is large (has a targets pipeline): Quarto renders
+# manuscript.qmd with manuscript/ as the working directory, and this file
+# points targets::tar_read() there at the pipeline's store in the project
+# root, as analysis/_targets.yaml does for the notebooks. It does nothing in
+# a small or medium compendium.
+main:
+  store: ../_targets

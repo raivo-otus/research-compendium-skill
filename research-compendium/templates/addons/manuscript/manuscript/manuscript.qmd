@@ -1,0 +1,52 @@
+---
+title: "{{title}}"
+# Authors, in citation order. orcid and affiliations are optional.
+# author:
+#   - name: Given Family
+#     orcid: 0000-0000-0000-0000
+#     affiliations:
+#       - name: Institution
+bibliography: references.bib
+format:
+  # HTML and Word need nothing beyond the Nix environment. PDF needs a TeX
+  # distribution: add one to system_packages in default.nix first.
+  html:
+    embed-resources: true
+  docx: default
+execute:
+  # A manuscript shows results, not code; the code is in the compendium.
+  echo: false
+---
+
+<!-- Render from the project root, inside the environment:
+       nix-shell --run "quarto render manuscript/manuscript.qmd"
+     Rendered files are not tracked by git (they can contain individual-level
+     data); share them through the journal or the release instead. -->
+
+```{r}
+#| label: setup
+#| include: false
+# Read results the same way the notebooks in analysis/ do. Quarto runs this
+# file from manuscript/, so build paths with here::here():
+#   small or medium: readRDS(here::here("data", "dataset.rds")), and the
+#     functions in R/ through pkgload::load_all(here::here())
+#   large: targets::tar_read(<target>); manuscript/_targets.yaml points it
+#     at the pipeline's store
+# Keep heavy computation out of the manuscript: in a large compendium it
+# belongs in the pipeline.
+```
+
+# Introduction
+
+This analysis is organised as a research compendium [@marwick2018].
+
+# Methods
+
+# Results
+
+# Discussion
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

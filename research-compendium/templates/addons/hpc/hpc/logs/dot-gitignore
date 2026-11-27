@@ -1,0 +1,5 @@
+# SLURM writes the job logs here (hpc/submit.sh sets --output). Logs are not
+# tracked; this file is, so that the folder exists when a job starts (SLURM
+# does not create it).
+*
+!.gitignore

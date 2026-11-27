@@ -5,7 +5,7 @@ import datetime
 import json
 import re
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from .description import format_pkg_field
 from .nixenv import format_rpkgs_block, r_to_nix
@@ -155,17 +155,24 @@ def _conflicts(plan: List[PlannedFile], root: Path) -> List[Path]:
     return sorted(found)
 
 
-def new_compendium(path: Path, *, size: str, values: Dict[str, str]) -> List[Path]:
-    """Write every layer up to ``size`` into ``path`` and create an empty data/.
+def new_compendium(path: Path, *, size: str, values: Dict[str, str],
+                   addons: Sequence[str] = (), profile: Optional[str] = None) -> List[Path]:
+    """Write every layer up to ``size``, plus the chosen add-ons, into ``path``
+    and create an empty data/.
 
-    Writes nothing and raises ConflictError when any destination exists.
+    Writes nothing and raises ConflictError when any destination exists, or
+    ValueError when an add-on, the profile or an add-on's minimum size is wrong.
     Returns the created paths (files, plus data/ when it was created), sorted.
     """
+    # addons imports this module, so import it here rather than at the top.
+    from . import addons as addons_mod
+
     root = Path(path)
     if root.exists() and not root.is_dir():
         raise ValueError("%s exists and is not a directory" % root)
     if values.get("size") != size:
         raise ValueError("values were built for size %r, not %r" % (values.get("size"), size))
+    chosen = addons_mod.check_addons(addons, size=size, profile=profile, hint="use --size %s")
     plans = []
     for layer in layers_for(size):
         layer_dir = TEMPLATES_DIR / layer
@@ -175,6 +182,8 @@ def new_compendium(path: Path, *, size: str, values: Dict[str, str]) -> List[Pat
                 "of the skill cannot scaffold it" % (size, layer, TEMPLATES_DIR)
             )
         plans.append(plan_layer(layer_dir, root, values))
+    # The same files, rendered the same way, as `add` writes later.
+    plans += [addons_mod.plan_addon(root, a, values, profile=profile) for a in chosen]
     plan = merge_plans(*plans)
     conflicts = _conflicts(plan, root)
     if conflicts:
