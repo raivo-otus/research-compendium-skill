@@ -323,13 +323,38 @@ class SizeTest(AuditTest):
         root = self.make("small")
         desc = root / "DESCRIPTION"
         desc.write_bytes(desc.read_bytes().replace(b"Jane", b"J\xe4ne"))
-        report = audit(root)
-        [f] = self.assertHas(report, "SIZE_MISSING_FILES", path="DESCRIPTION", count=1)
-        self.assertIn("could not be read", f.message)
-        self.assertIn("UTF-8", f.message)
-        self.assertEqual(report.size_source, "inferred")
-        for code in ("SIZE_UNDECLARED", "PKG_MISSING_IN_NIX", "PKG_MISSING_IN_DESCRIPTION"):
-            self.assertLacks(report, code)
+        for label in ("declares UTF-8", "declares nothing"):
+            with self.subTest(label):
+                if label == "declares nothing":
+                    desc.write_bytes(b"".join(
+                        ln for ln in desc.read_bytes().splitlines(keepends=True)
+                        if not ln.startswith(b"Encoding:")))
+                report = audit(root)
+                [f] = self.assertHas(report, "SIZE_MISSING_FILES", path="DESCRIPTION",
+                                     count=1)
+                self.assertIn("could not be read", f.message)
+                self.assertIn("UTF-8", f.message)
+                self.assertEqual(report.size_source, "inferred")
+                for code in ("SIZE_UNDECLARED", "PKG_MISSING_IN_NIX",
+                             "PKG_MISSING_IN_DESCRIPTION"):
+                    self.assertLacks(report, code)
+
+    def test_description_latin1_declared(self):
+        """R37: a DESCRIPTION that declares a latin-1 encoding is read as such."""
+        for name in ("latin1", "ISO-8859-1", "LATIN-1"):
+            with self.subTest(name):
+                root = self.make("small", name="latin-" + name)
+                desc = root / "DESCRIPTION"
+                desc.write_bytes(desc.read_bytes().replace(b"Jane", b"J\xe4ne").replace(
+                    b"Encoding: UTF-8", b"Encoding: " + name.encode()))
+                report = audit(root)
+                self.assertEqual((report.size, report.size_source), ("small", "declared"))
+                self.assertOnlyInfo(report, name)
+        # Every check runs on it: a package rpkgs lacks is found.
+        text = desc.read_bytes().replace(b"License:", b"Imports: ape\nLicense:")
+        desc.write_bytes(text)
+        [f] = self.assertHas(audit(root), "PKG_MISSING_IN_NIX", count=1)
+        self.assertIn("ape", f.message)
 
     def test_default_nix_unreadable(self):
         root = self.make("small")
@@ -482,7 +507,7 @@ class DataTest(AuditTest):
     def test_gitignore_data_outside_git(self):
         root = self.make("small", git_repo=False)
         self.assertLacks(audit(root), "GITIGNORE_DATA")
-        remove_line(root / ".gitignore", r"^/data/$")
+        remove_line(root / ".gitignore", r"^/data$")
         report = audit(root)
         [f] = self.assertHas(report, "GITIGNORE_DATA", count=1)
         self.assertIn("data/", f.message)
@@ -636,14 +661,27 @@ class GitTest(AuditTest):
             self.assertNotIn(leaked, f.message)
         self.assertIn("<path>", f.message)
 
+    def link_data(self, root: Path, store: Path) -> None:
+        """Replace data/ with a symbolic link to ``store`` (scratch storage)."""
+        store.mkdir(exist_ok=True)
+        shutil.rmtree(root / "data")
+        (root / "data").symlink_to(store)
+        (store / "dataset.rds").write_bytes(b"x")
+
+    def old_data_rule(self, root: Path) -> None:
+        """The rule before R36: /data/, which matches folders only."""
+        gi = root / ".gitignore"
+        text = gi.read_text()
+        self.assertEqual(text.count("\n/data\n"), 1)
+        gi.write_text(text.replace("\n/data\n", "\n/data/\n"))
+
     def test_symlinked_data_folder(self):
-        """Probe L: data/ is a link to storage elsewhere (common on clusters)."""
+        """Probe L: data/ is a link to storage elsewhere (common on clusters),
+        under the old folder-only rule /data/."""
         root = self.make("small")
         store = self.tmp / "scratch-store"
-        store.mkdir()
-        (root / "data" / "dataset.rds").rename(store / "dataset.rds")
-        (root / "data").rmdir()
-        (root / "data").symlink_to(store)
+        self.old_data_rule(root)
+        self.link_data(root, store)
         git(root, "add", "-f", "data-raw/counts.csv")
         report = audit(root)
         self.assertLacks(report, "NOT_GIT")
@@ -658,12 +696,27 @@ class GitTest(AuditTest):
         self.assertHas(audit(root), "DATA_TRACKED", path="data")
         # Outside git, the .gitignore reading agrees.
         plain = self.make("small", name="plain", git_repo=False)
-        shutil.rmtree(plain / "data")
-        (plain / "data").symlink_to(store)
+        self.old_data_rule(plain)
+        self.link_data(plain, store)
         [f] = self.assertHas(audit(plain), "GITIGNORE_DATA", count=1)
         self.assertIn("link", f.message)
         with (plain / ".gitignore").open("a") as fh:
             fh.write("/data\n")
+        self.assertLacks(audit(plain), "GITIGNORE_DATA")
+
+    def test_template_rule_covers_a_data_symlink(self):
+        """R36: the template's /data covers a link as well as a folder."""
+        store = self.tmp / "scratch-store"
+        root = self.make("small", git_repo=False)
+        self.link_data(root, store)
+        commit_all(root)  # git add -A
+        report = audit(root)
+        self.assertLacks(report, "GITIGNORE_DATA")
+        self.assertLacks(report, "DATA_TRACKED")
+        self.assertOnlyInfo(report)
+        self.assertNotIn("data", git(root, "ls-files", "--", "data").split())
+        plain = self.make("small", name="plain", git_repo=False)
+        self.link_data(plain, store)
         self.assertLacks(audit(plain), "GITIGNORE_DATA")
 
     def test_compendium_in_a_subfolder_of_a_repo(self):
@@ -1244,14 +1297,19 @@ class CliTest(AuditTest):
         r = run_cli("adopt", root, "--size", "huge")
         self.assertEqual(r.returncode, 2)
         self.assertEqual((root / "DESCRIPTION").read_text(), "Package: x\n")
-        # Probe D: not UTF-8. adopt refuses and changes nothing.
-        latin1 = b"Package: x\nTitle: Caf\xe9 study\n"
-        (root / "DESCRIPTION").write_bytes(latin1)
-        r = run_cli("adopt", root, "--size", "small")
-        self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("UTF-8", r.stderr)
-        self.assertEqual((root / "DESCRIPTION").read_bytes(), latin1)
+        # Probe D and R37: adopt never rewrites a file that is not UTF-8,
+        # declared latin-1 or not (even when its bytes happen to be ASCII).
+        for latin1 in (b"Package: x\nTitle: Caf\xe9 study\n",
+                       b"Package: x\nTitle: Caf\xe9 study\nEncoding: latin1\n",
+                       b"Package: x\nTitle: Cafe study\nEncoding: ISO-8859-1\n"):
+            with self.subTest(latin1):
+                (root / "DESCRIPTION").write_bytes(latin1)
+                r = run_cli("adopt", root, "--size", "small")
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("UTF-8", r.stderr)
+                self.assertIn("iconv -f latin1 -t utf-8", r.stderr)
+                self.assertEqual((root / "DESCRIPTION").read_bytes(), latin1)
 
 
 if __name__ == "__main__":

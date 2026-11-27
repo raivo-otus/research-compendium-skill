@@ -192,6 +192,20 @@ class NewSmallTest(TmpDirTest):
                     "manuscript/manuscript.qmd"):
             self.assertFalse(ignored(rel), rel)
 
+    def test_gitignore_covers_a_data_symlink(self):
+        # data/ as a link to scratch storage (R36): ignored like the folder.
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        store = self.tmp / "scratch"
+        store.mkdir()
+        shutil.rmtree(self.root / "data")
+        (self.root / "data").symlink_to(store)
+        r = subprocess.run(["git", "-C", str(self.root), "check-ignore", "-q", "--no-index",
+                            "data"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("\n/data\n", (self.root / ".gitignore").read_text())
+
     def test_rbuildignore_patterns(self):
         lines = [ln for ln in (self.root / ".Rbuildignore").read_text().splitlines() if ln]
         self.assertIn(r"^result(-.*)?$", lines)

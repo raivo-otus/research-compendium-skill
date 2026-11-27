@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from . import gitinfo
-from .description import SIZE_FIELD, parse_pkg_list, read_dcf
+from .description import SIZE_FIELD, decode_description, parse_dcf, parse_pkg_list
 # _strip_noise blanks Nix comments and strings, so brackets and semicolons
 # in them cannot confuse the binding scanner below.
 from .nixenv import _strip_noise, env_shape, r_to_nix, read_rpkgs
@@ -66,7 +66,7 @@ SITE_ENV = "hpc/site.env"
 _DATA_DIRS = ("data", "data-raw")
 # Each data folder, a path in it that must be ignored, and the rules that do it.
 _DATA_PROBES = (
-    ("data", "data/x.rds", "/data/"),
+    ("data", "data/x.rds", "/data"),
     ("data-raw", "data-raw/x.csv", "/data-raw/*, !/data-raw/*.R, !/data-raw/README.md "
                                    "and !/data-raw/MANIFEST*"),
 )
@@ -1026,10 +1026,10 @@ def _read_description(root: Path) -> Tuple[str, Optional[Dict[str, str]], str]:
     if not path.is_file():
         return "missing", None, ""
     try:
-        path.read_bytes().decode("utf-8")
-        return "ok", read_dcf(path), ""
+        # UTF-8, or latin-1 when its Encoding field says so (as R reads it).
+        return "ok", parse_dcf(decode_description(path.read_bytes())), ""
     except UnicodeDecodeError:
-        return "unreadable", None, "it is not UTF-8 text"
+        return "unreadable", None, "it is not UTF-8 text, and it declares no latin1 Encoding"
     except OSError as e:
         return "unreadable", None, e.strerror or type(e).__name__
     except ValueError as e:

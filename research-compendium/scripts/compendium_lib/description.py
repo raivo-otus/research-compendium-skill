@@ -12,7 +12,28 @@ _FIELD_RE = re.compile(r"^([^\s:][^:]*):(.*)$")
 
 
 def read_dcf(path: Path) -> Dict[str, str]:
-    """Parse DESCRIPTION into an ordered dict.
+    """Parse DESCRIPTION into an ordered dict (see :func:`parse_dcf`)."""
+    return parse_dcf(Path(path).read_text())
+
+
+# Encoding field values (lower case) under which R reads DESCRIPTION as latin-1.
+LATIN1_ENCODINGS = ("latin1", "latin-1", "iso-8859-1")
+
+
+def declares_latin1(raw: bytes) -> bool:
+    """Whether the DESCRIPTION bytes declare a latin-1 Encoding field."""
+    value = parse_dcf(raw.decode("latin-1")).get("Encoding", "")
+    return value.strip().lower() in LATIN1_ENCODINGS
+
+
+def decode_description(raw: bytes) -> str:
+    """DESCRIPTION text as R reads it: latin-1 when its Encoding field says
+    so, else UTF-8 (UnicodeDecodeError when the bytes are not UTF-8)."""
+    return raw.decode("latin-1") if declares_latin1(raw) else raw.decode("utf-8")
+
+
+def parse_dcf(text: str) -> Dict[str, str]:
+    """Parse DESCRIPTION text into an ordered dict.
 
     A field starts on a non-indented line (``Name: value``); lines starting with
     whitespace continue it. Continuation lines are stripped of leading whitespace
@@ -21,7 +42,7 @@ def read_dcf(path: Path) -> Dict[str, str]:
     """
     fields: Dict[str, str] = {}
     current: Optional[str] = None
-    for line in Path(path).read_text().splitlines():
+    for line in text.splitlines():
         if not line.strip():
             continue
         if line[0] in " \t":

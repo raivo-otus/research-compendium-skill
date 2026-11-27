@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 from compendium_lib.description import (
-    add_packages, format_pkg_field, get_size, parse_pkg_list, read_dcf, set_field,
-    set_size, write_dcf,
+    add_packages, declares_latin1, decode_description, format_pkg_field, get_size,
+    parse_dcf, parse_pkg_list, read_dcf, set_field, set_size, write_dcf,
 )
 
 DESC = """Package: demo
@@ -74,6 +74,22 @@ class DescriptionTest(unittest.TestCase):
         self.assertIn("\n", fields["Authors@R"])
         write_dcf(self.path, fields)
         self.assertEqual(self.path.read_text(), DESC)
+
+    def test_parse_dcf_matches_read_dcf(self):
+        self.assertEqual(parse_dcf(DESC), read_dcf(self.path))
+
+    def test_decode_description_by_encoding_field(self):
+        # R37: R reads a DESCRIPTION that declares latin1 as latin-1.
+        for name in ("latin1", "LATIN1", "ISO-8859-1", "iso-8859-1", "latin-1", "Latin-1"):
+            with self.subTest(name):
+                raw = b"Package: x\nTitle: Caf\xe9\nEncoding: " + name.encode() + b"\n"
+                self.assertTrue(declares_latin1(raw))
+                self.assertEqual(parse_dcf(decode_description(raw))["Title"], "Caf\u00e9")
+        utf8 = "Package: x\nTitle: Caf\u00e9\nEncoding: UTF-8\n".encode("utf-8")
+        self.assertFalse(declares_latin1(utf8))
+        self.assertEqual(parse_dcf(decode_description(utf8))["Title"], "Caf\u00e9")
+        with self.assertRaises(UnicodeDecodeError):  # latin-1 bytes, not declared
+            decode_description(b"Package: x\nTitle: Caf\xe9\n")
 
     def test_format_pkg_field(self):
         self.assertEqual(format_pkg_field("Suggests", ["knitr", "here", "knitr"]),

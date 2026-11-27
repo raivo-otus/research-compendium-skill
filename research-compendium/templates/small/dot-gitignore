@@ -3,8 +3,10 @@
 
 # No data file is ever tracked, raw or derived: data can be large, licensed
 # or sensitive, and git history keeps it forever. data/ is rebuilt by the
-# scripts in data-raw/.
-/data/
+# scripts in data-raw/. No trailing slash: the rule covers data/ as a folder
+# or as a symbolic link to scratch storage; /data/ matches folders only, so
+# git add -A would track the link and the path it holds.
+/data
 # Under data-raw/ only the scripts, the README and an optional checksum
 # manifest of the raw inputs are tracked.
 /data-raw/*

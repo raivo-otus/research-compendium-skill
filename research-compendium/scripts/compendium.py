@@ -129,11 +129,20 @@ def cmd_adopt(args: argparse.Namespace) -> int:
     if not desc.is_file():
         return _error("%s has no DESCRIPTION; adopt records the size of a project that has "
                       "one. Create it first (Package, Title, Imports, Suggests, ...)." % root)
+    convert = ("Convert it to UTF-8 first, for example with iconv -f latin1 -t utf-8 "
+               "DESCRIPTION > DESCRIPTION.utf8, move that over DESCRIPTION, set Encoding: "
+               "UTF-8, and run adopt again.")
     try:
+        raw = desc.read_bytes()
+        # adopt rewrites DESCRIPTION as UTF-8, so it never touches a file in
+        # another encoding (R37).
+        if description.declares_latin1(raw):
+            return _error("%s declares a latin1 Encoding; adopt changed nothing. %s"
+                          % (desc, convert))
+        raw.decode("utf-8")
         description.set_size(desc, args.size)
     except UnicodeDecodeError:
-        return _error("%s is not UTF-8 text; adopt changed nothing. Save it as UTF-8 (with "
-                      "Encoding: UTF-8) and run adopt again." % desc)
+        return _error("%s is not UTF-8 text; adopt changed nothing. %s" % (desc, convert))
     except (OSError, ValueError) as e:
         return _error("%s; adopt changed nothing." % e)
     print("%s: %s written to %s" % (description.SIZE_FIELD, args.size, desc))
