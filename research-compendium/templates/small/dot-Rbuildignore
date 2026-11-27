@@ -16,6 +16,8 @@
 ^\.direnv$
 ^\.github$
 ^result(-.*)?$
+# Apptainer images, which the hpc add-on writes to the project root
+\.sif$
 ^CITATION\.cff$
 ^\.zenodo\.json$
 ^LICENSE\.md$

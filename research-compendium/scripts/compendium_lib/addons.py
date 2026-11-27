@@ -52,10 +52,14 @@ MANUAL_STEPS: Dict[str, List[str]] = {
         "Build the image with nix-build container.nix -o result-image and convert it where "
         "Apptainer runs with bash hpc/build_sif.sh result-image; check it with "
         "bash hpc/check_image.sh <image>.sif.",
-        "Copy the project with bash hpc/sync.sh push (it never copies data: place the data "
+        "Copy the code with bash hpc/sync.sh push (data files stay behind: place the data "
         "on the cluster as its access rules allow, and set SITE_DATA_DIR if it lives "
         "outside the project). On the cluster, run bash hpc/submit.sh all --dry-run, then "
-        "without --dry-run. Details: hpc/README.md.",
+        "without --dry-run.",
+        "Bring the results back with bash hpc/sync.sh pull. The targets store holds every "
+        "target's value, including the data the pipeline reads and everything derived "
+        "from it: when data must not leave the cluster, use bash hpc/sync.sh pull "
+        "--code-only and render the notebooks on the cluster. Details: hpc/README.md.",
     ],
 }
 

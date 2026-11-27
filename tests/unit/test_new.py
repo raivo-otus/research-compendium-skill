@@ -205,7 +205,7 @@ class NewSmallTest(TmpDirTest):
         for rel in ("data", "data-raw", "analysis", "manuscript", "hpc", "_targets", "_targets.R",
                     "_targets.yaml", "default.nix", "shell.nix", "container.nix", ".envrc",
                     ".direnv", ".github", "result", "result-image", "CITATION.cff",
-                    ".zenodo.json", "LICENSE.md"):
+                    ".zenodo.json", "LICENSE.md", "examplepkg.sif"):
             self.assertTrue(excluded(rel), rel)
         for rel in ("DESCRIPTION", "NAMESPACE", "LICENSE", "README.md", "R", "R/functions.R",
                     "man", "man/f.Rd", "tests", "tests/testthat.R", "tests/testthat/test-f.R",

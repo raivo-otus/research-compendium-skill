@@ -73,8 +73,8 @@ compendium_binds() {
       return 1
     fi
     _compendium_bind_path SITE_DATA_DIR "$SITE_DATA_DIR" || return
-    # The mount point must exist in the project. hpc/sync.sh never copies
-    # data/, so create it empty; it stays empty on the host.
+    # The mount point must exist in the project. hpc/sync.sh leaves data/
+    # out, so create it empty; it stays empty on the host.
     if [ -d "$project" ] && [ ! -e "$project/data" ]; then
       mkdir "$project/data" || return
     fi

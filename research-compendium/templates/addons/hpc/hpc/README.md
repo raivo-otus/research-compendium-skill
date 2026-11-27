@@ -14,7 +14,7 @@ when a job runs, so data never goes into an image.
 | `submit.sh` | Submits the check job and the pipeline job with the settings of `site.env`. |
 | `check.sbatch`, `pipeline.sbatch` | The two SLURM jobs. Use `submit.sh` rather than calling `sbatch` on them directly. |
 | `apptainer.sh` | Shared helpers: the bind mounts every job uses, so the check runs the image exactly as the pipeline does. |
-| `sync.sh` | Copies code and the targets store to and from the cluster with rsync, never data unless told to. |
+| `sync.sh` | Copies the code to the cluster, and the code and the targets store back, with rsync. Data files stay behind unless you pass `--with-data` (but see [What the store holds](#what-the-store-holds)). |
 | `logs/` | SLURM's job logs (not tracked). |
 
 Run every command from the project root.
@@ -31,8 +31,9 @@ Run every command from the project root.
 3. **Data.** Put the data on the cluster yourself, as its access rules
    allow. Either build `data/` inside the project directory there, or point
    `SITE_DATA_DIR` at a directory that holds it, which jobs mount at
-   `/work/data`. `sync.sh` never copies `data/` or `data-raw/` unless you
-   pass `--with-data` and set `COMPENDIUM_SYNC_DATA=yes`.
+   `/work/data`. `sync.sh` copies the scripts in `data-raw/` (the files git
+   tracks there), but not `data/` or the raw files, unless you pass
+   `--with-data` and set `COMPENDIUM_SYNC_DATA=yes`.
 4. **Image.** Build it where Nix runs: `nix-build container.nix -o result-image`
    (on macOS this needs a Linux builder). Then convert it where Apptainer
    runs, either on your computer (then copy the `.sif` to the cluster) or on
@@ -49,15 +50,16 @@ Run every command from the project root.
 ## Each run
 
 ```sh
-bash hpc/sync.sh push                  # on your computer: code and store to the cluster
+bash hpc/sync.sh push                  # on your computer: the code to the cluster
 bash hpc/submit.sh all --dry-run       # on the cluster: show the sbatch commands
 bash hpc/submit.sh all                 # check job, then the pipeline if the check passed
 bash hpc/submit.sh pipeline TARGET...  # or: only these targets and what they need
 squeue --me                            # follow the jobs; logs are in hpc/logs/
-bash hpc/sync.sh pull                  # on your computer: bring the store back
+bash hpc/sync.sh pull                  # on your computer: the code and the store back
 ```
 
 Then read the results in the notebooks with `targets::tar_read()`, as usual.
+Add `--dry-run` to `sync.sh` to see the rsync commands first.
 A job that runs out of time loses only the targets that were still running;
 submit it again and it resumes from the store.
 
@@ -66,6 +68,30 @@ The pipeline job runs `targets::tar_make()` on one node with
 `_targets.R`) and `OMP_NUM_THREADS=SITE_THREADS_PER_WORKER`, so that workers
 x threads = cores. The worker count never changes a result, so changing it
 reruns nothing.
+
+### What the store holds
+
+The targets store (`_targets/`) holds every target's value, including the
+data the pipeline reads (the `dataset` target is a copy of
+`data/dataset.rds`) and everything derived from it. So `sync.sh pull`
+brings data-derived values to your computer. When data must not leave the
+cluster, use `bash hpc/sync.sh pull --code-only` and render the notebooks
+on the cluster, in an interactive job:
+
+```sh
+. hpc/site.env
+. hpc/apptainer.sh
+compendium_binds "$PWD"
+apptainer exec --cleanenv "${COMPENDIUM_BINDS[@]}" --pwd /work/analysis \
+  "$COMPENDIUM_SIF" quarto render results.qmd
+```
+
+The store moves as a whole: `pull` replaces your local store with the
+cluster's, and `push` leaves the cluster's alone unless you pass
+`--with-store`, which replaces it with yours. A store that mixed objects
+from two runs would no longer match its own records.
+
+### By hand
 
 To run the image by hand, for example in an interactive job:
 

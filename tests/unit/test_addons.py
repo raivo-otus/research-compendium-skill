@@ -355,6 +355,25 @@ class AddonTemplateTest(unittest.TestCase):
         self.assertIn("2026-11-27", csc)
         self.assertIn("https://docs.csc.fi/", csc)
 
+    def test_sync_texts(self):
+        hpc = TEMPLATES / "addons/hpc/hpc"
+        texts = {
+            "sync.sh": (hpc / "sync.sh").read_text(),
+            "README.md": (hpc / "README.md").read_text(),
+            "manual steps": " ".join(MANUAL_STEPS["hpc"]),
+        }
+        for profile in PROFILES:
+            texts[profile] = (TEMPLATES / "profiles" / ("%s.env" % profile)).read_text()
+        for name, text in texts.items():
+            flat = " ".join(text.replace("#", " ").split())
+            self.assertNotRegex(flat, r"never cop(y|ies) (any )?(data|`data/`)", name)
+        # Where sync is explained, the store's contents and the way to keep
+        # data on the cluster are too.
+        for name in texts:
+            flat = " ".join(texts[name].replace("#", " ").split())
+            self.assertIn("--code-only", flat, name)
+            self.assertRegex(flat, r"store (\([^)]*\) )?holds every target", name)
+
     def test_ci_template_size_aware(self):
         text = (TEMPLATES / "addons/ci/dot-github/workflows/check.yml").read_text()
         code = [ln for ln in text.splitlines() if not ln.strip().startswith("#")]
@@ -541,38 +560,170 @@ class HpcScriptTest(AddonTestBase):
         self.assertIn("build_sif.sh", r.stderr)
         self.assertEqual(self.log("sbatch"), "")
 
-    def test_sync_excludes_data_by_default(self):
+    REMOTE = "user@example.org:/scratch/p/examplepkg"
+    DATA_RULES = ["--include=/data-raw/*.R", "--include=/data-raw/README.md",
+                  "--include=/data-raw/MANIFEST*", "--exclude=/data-raw/*", "--exclude=/data/"]
+    CODE_EXCLUDES = ["--exclude=/.git/", "--exclude=/_targets/", "--exclude=/result",
+                     "--exclude=/result-*", "--exclude=*.sif", "--exclude=/.direnv/",
+                     "--exclude=/hpc/site.env",
+                     # Rendered output can show individual-level data: it stays
+                     # where it was rendered, as the advice to render on the
+                     # cluster assumes.
+                     "--exclude=/analysis/*.html", "--exclude=/analysis/*_files/",
+                     "--exclude=/manuscript/*.docx", "--exclude=_freeze/"]
+
+    def sync(self, *args, **env):
         self.set_site(SITE_HOST="user@example.org", SITE_REMOTE_DIR="/scratch/p/examplepkg")
-        r = bash(["hpc/sync.sh", "push", "--dry-run"], self.root)
+        return bash(["hpc/sync.sh"] + list(args), self.root, **env)
+
+    def rsync_lines(self, out):
+        lines = out.splitlines()
+        self.assertTrue(lines and all(ln.startswith("rsync ") for ln in lines), out)
+        return lines
+
+    def assert_code_rules(self, line, data=True):
+        for s in self.CODE_EXCLUDES:
+            self.assertIn(s, line)
+        if data:
+            # rsync uses the first rule that matches: the tracked data-raw files
+            # are included before the rest of data-raw/ is excluded.
+            pos = [line.index(shq(r)) for r in self.DATA_RULES]
+            self.assertEqual(pos, sorted(pos), line)
+        else:
+            for r in self.DATA_RULES:
+                self.assertNotIn(r, line)
+        self.assertIn("--update", line)
+        self.assertNotIn("--delete", line)
+
+    def test_sync_excludes_data_by_default(self):
+        # push: code only, one rsync.
+        r = self.sync("push", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = r.stdout
-        for s in ("--exclude=/data/", "--exclude=/data-raw/", "--exclude=/result",
-                  "--exclude=/result-*", "--exclude=*.sif", "--exclude=/.direnv/",
-                  "--exclude=/hpc/site.env", "--exclude=/.git/"):
-            self.assertIn(s, out)
-        self.assertNotIn("--delete", out)
-        self.assertTrue(out.rstrip().endswith("user@example.org:/scratch/p/examplepkg/"),
-                        out)
-        self.assertIn(" %s " % shq("%s/" % self.root), out)
-        pull = bash(["hpc/sync.sh", "pull", "--dry-run"], self.root)
+        [code] = self.rsync_lines(r.stdout)
+        self.assert_code_rules(code)
+        self.assertTrue(code.endswith(" %s %s/" % (shq("%s/" % self.root), self.REMOTE)), code)
+        # pull: code, then the store mirrored as a unit (--delete, no --update).
+        pull = self.sync("pull", "--dry-run")
         self.assertEqual(pull.returncode, 0, pull.stderr)
-        self.assertIn("--exclude=/data/", pull.stdout)
-        self.assertTrue(pull.stdout.rstrip().endswith(shq("%s/" % self.root)), pull.stdout)
+        code, store = self.rsync_lines(pull.stdout)
+        self.assert_code_rules(code)
+        self.assertTrue(code.endswith(" %s/ %s" % (self.REMOTE, shq("%s/" % self.root))), code)
+        self.assertEqual(store, "rsync -av --delete %s/_targets/ %s"
+                         % (self.REMOTE, shq("%s/_targets/" % self.root)))
+        self.assertIn("--code-only", pull.stderr)  # says how to keep the local store
+
+    def test_sync_store_options(self):
+        r = self.sync("pull", "--code-only", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [code] = self.rsync_lines(r.stdout)
+        self.assert_code_rules(code)
+        (self.root / "_targets").mkdir()
+        r = self.sync("push", "--with-store", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code, store = self.rsync_lines(r.stdout)
+        self.assert_code_rules(code)
+        self.assertEqual(store, "rsync -av --delete %s %s/_targets/"
+                         % (shq("%s/_targets/" % self.root), self.REMOTE))
+        self.assertIn("WARNING", r.stderr)
+        # Each option applies to one direction only.
+        for args in (["push", "--code-only"], ["pull", "--with-store"]):
+            bad = self.sync(*args, "--dry-run")
+            self.assertEqual(bad.returncode, 2, args)
+            self.assertEqual(bad.stdout, "", args)
 
     def test_sync_with_data_needs_confirmation(self):
-        self.set_site(SITE_HOST="user@example.org", SITE_REMOTE_DIR="/scratch/p/examplepkg")
-        r = bash(["hpc/sync.sh", "push", "--with-data", "--dry-run"], self.root)
+        r = self.sync("push", "--with-data", "--dry-run")
         self.assertEqual(r.returncode, 2)
         self.assertIn("WARNING", r.stderr)
         self.assertIn("COMPENDIUM_SYNC_DATA=yes", r.stderr)
         self.assertEqual(r.stdout, "")
-        ok = bash(["hpc/sync.sh", "push", "--with-data", "--dry-run"], self.root,
-                  COMPENDIUM_SYNC_DATA="yes")
+        ok = self.sync("push", "--with-data", "--dry-run", COMPENDIUM_SYNC_DATA="yes")
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertIn("WARNING", ok.stderr)
-        self.assertNotIn("--exclude=/data/", ok.stdout)
-        self.assertNotIn("--exclude=/data-raw/", ok.stdout)
-        self.assertIn("--exclude=/hpc/site.env", ok.stdout)
+        [code] = self.rsync_lines(ok.stdout)
+        self.assert_code_rules(code, data=False)
+
+    def test_sync_real_transfers(self):
+        """push and pull with a real rsync, to a directory on this machine.
+        RSYNC_RSH stands in for ssh and runs the remote rsync here."""
+        rsync = shutil.which("rsync")
+        if rsync is None:
+            self.skipTest("rsync not available")
+        version = subprocess.run([rsync, "--version"], capture_output=True, text=True).stdout
+        if not version.startswith("rsync "):
+            self.skipTest("needs samba rsync, found: %s" % version[:40])
+        fake_ssh = self.tmp / "fake-ssh"
+        fake_ssh.write_text(
+            "#!/bin/sh\n# drop ssh's options and the host, run the command here\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  case $1 in -l) shift 2 ;; -*) shift ;; *) shift; break ;; esac\n"
+            "done\nexec \"$@\"\n")
+        fake_ssh.chmod(0o755)
+        remote = self.tmp / "remote"
+        self.set_site(SITE_HOST="user@example.org", SITE_REMOTE_DIR=str(remote))
+        env = {"RSYNC_RSH": str(fake_ssh)}
+
+        def run(*args):
+            r = bash(["hpc/sync.sh"] + list(args), self.root, **env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r
+
+        def files(d):
+            return sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
+
+        root = self.root
+        (root / "data-raw/raw.csv").write_text("raw\n")
+        (root / "data-raw/MANIFEST.sha256").write_text("sums\n")
+        (root / "data-raw/sub").mkdir()
+        (root / "data-raw/sub/x.R").write_text("# not tracked by git either\n")
+        (root / "data/dataset.rds").write_text("local data\n")
+        (root / "_targets/objects").mkdir(parents=True)
+        (root / "_targets/objects/local_only").write_text("local\n")
+
+        run("push")
+        got = files(remote)
+        for rel in ("DESCRIPTION", "R/object_summary.R", "_targets.R", "hpc/submit.sh",
+                    "data-raw/make_data.R", "data-raw/make_synthetic.R", "data-raw/README.md",
+                    "data-raw/MANIFEST.sha256"):
+            self.assertIn(rel, got)
+        for rel in got:
+            self.assertFalse(rel.startswith(("data/", "_targets/", "data-raw/sub/")), rel)
+        self.assertNotIn("data-raw/raw.csv", got)
+        self.assertNotIn("hpc/site.env", got)
+
+        # The cluster ran the pipeline; meanwhile a newer local store appeared.
+        (remote / "_targets/objects").mkdir(parents=True)
+        (remote / "_targets/meta").mkdir()
+        (remote / "_targets/objects/dataset_summary").write_text("cluster\n")
+        (remote / "_targets/meta/meta").write_text("cluster meta\n")
+        (remote / "data/dataset.rds").parent.mkdir()
+        (remote / "data/dataset.rds").write_text("cluster data\n")
+        (remote / "data-raw/raw.csv").write_text("cluster raw\n")
+        newer = root / "_targets/objects/dataset_summary"
+        newer.write_text("local, newer\n")
+        os.utime(newer, (newer.stat().st_atime + 3600, newer.stat().st_mtime + 3600))
+
+        run("pull")
+        # The store is the cluster's, as a whole: no local objects mixed in,
+        # newer or not.
+        self.assertEqual(files(root / "_targets"), files(remote / "_targets"))
+        self.assertEqual((root / "_targets/objects/dataset_summary").read_text(), "cluster\n")
+        # Data stays where it is.
+        self.assertEqual((root / "data/dataset.rds").read_text(), "local data\n")
+        self.assertEqual((root / "data-raw/raw.csv").read_text(), "raw\n")
+
+        (remote / "_targets/objects/later").write_text("cluster\n")
+        (remote / "analysis/results.html").write_text("rendered on the cluster\n")
+        run("pull", "--code-only")
+        self.assertFalse((root / "_targets/objects/later").exists())
+        self.assertFalse((root / "analysis/results.html").exists())
+
+        (root / "_targets/objects/from_laptop").write_text("laptop\n")
+        r = run("push", "--with-store")
+        self.assertIn("WARNING", r.stderr)
+        self.assertEqual(files(remote / "_targets"), files(root / "_targets"))
+        self.assertFalse((remote / "_targets/objects/later").exists())
+        self.assertEqual((remote / "data/dataset.rds").read_text(), "cluster data\n")
 
     def test_sync_needs_host(self):
         r = bash(["hpc/sync.sh", "push"], self.root)  # host still <...>
