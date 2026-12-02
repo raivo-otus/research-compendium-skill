@@ -1,0 +1,42 @@
+# Citation metadata for this repository (Citation File Format 1.2.0).
+# GitHub's "Cite this repository" and Zenodo read this file. At a release,
+# update version and date-released (see docs/RELEASE.md).
+cff-version: 1.2.0
+message: >-
+  If you use this skill, please cite it with these metadata, and also cite
+  the paper it builds on (listed under references).
+type: software
+title: "research-compendium-skill"
+abstract: >-
+  An Agent Skill that guides AI coding agents through creating, working in,
+  growing, auditing and sharing R research compendia, with a pinned Nix
+  environment, data kept out of git and, for heavy computation, a targets
+  pipeline and a container image for HPC.
+authors:
+  - name: "raivo-otus"
+version: 0.1.0
+license: MIT
+keywords:
+  - research compendium
+  - reproducibility
+  - R
+  - Nix
+  - targets
+  - agent skill
+references:
+  - type: article
+    title: "Packaging Data Analytical Work Reproducibly Using R (and Friends)"
+    authors:
+      - family-names: Marwick
+        given-names: Ben
+      - family-names: Boettiger
+        given-names: Carl
+      - family-names: Mullen
+        given-names: Lincoln
+    journal: "The American Statistician"
+    volume: 72
+    issue: 1
+    start: 80
+    end: 88
+    year: 2018
+    doi: 10.1080/00031305.2017.1375986
