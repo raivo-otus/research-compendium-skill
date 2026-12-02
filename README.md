@@ -187,7 +187,7 @@ Clone this repository, then copy the skill into the folder your harness reads
 skills from. `install.sh` does the copy and records a fingerprint:
 
 ```sh
-git clone <repository URL> research-compendium-skill
+git clone https://github.com/raivo-otus/research-compendium-skill.git
 cd research-compendium-skill
 bash install.sh                 # Claude Code, user level: ~/.claude/skills
 bash install.sh DEST            # any other skills folder

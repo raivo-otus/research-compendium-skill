@@ -16,6 +16,8 @@ authors:
   - name: "raivo-otus"
 version: 0.1.0
 license: MIT
+repository-code: "https://github.com/raivo-otus/research-compendium-skill"
+url: "https://github.com/raivo-otus/research-compendium-skill"
 keywords:
   - research compendium
   - reproducibility
