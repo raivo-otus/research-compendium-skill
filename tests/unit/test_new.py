@@ -275,6 +275,27 @@ class NewCliTest(TmpDirTest):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(tree(root), SMALL_TREE)
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
+    def test_new_unwritable_parent_is_error_exit_2(self):
+        parent = self.tmp / "locked"
+        parent.mkdir()
+        parent.chmod(0o500)
+        self.addCleanup(parent.chmod, 0o700)
+        r = run_cli("new", parent / "proj", *NEW_ARGS)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertTrue(r.stderr.startswith("error:"), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(os.listdir(parent), [])
+
+    def test_next_steps_quote_shell_metacharacters(self):
+        root = self.tmp / "a&b (c);d"
+        r = run_cli("new", root, *NEW_ARGS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cd '%s'\n" % root, r.stdout)
+        cli = load_cli_module()
+        self.assertEqual(cli._quote("plain/path-1.2"), "plain/path-1.2")
+        self.assertEqual(cli._quote("it's"), "'it'\"'\"'s'")
+
     def test_new_invalid_package_name(self):
         root = self.tmp / "proj"
         args = list(NEW_ARGS)

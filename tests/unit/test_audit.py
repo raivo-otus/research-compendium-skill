@@ -504,6 +504,17 @@ class DataTest(AuditTest):
             with self.subTest(rules=rules, rel=rel):
                 (root / ".gitignore").write_text(rules)
                 self.assertEqual(ignores(root, rel), expected)
+    def test_invalid_gitignore_pattern_is_ignored_outside_git(self):
+        """git skips a pattern it cannot parse; so does the audit (no crash)."""
+        root = self.make("small", git_repo=False)
+        for rule in ("[z-a]", "[!]", "/data/[z-a]", "/data-raw/[!]"):
+            with self.subTest(rule=rule):
+                (root / ".gitignore").write_text(rule + "\n")
+                self.assertFalse(audit_mod._gitignore_ignores(root, "data/x.rds"))
+                self.assertIn("GITIGNORE_DATA", codes(audit(root)))
+        self.assertIsNone(audit_mod._rule_verdict("[z-a]", "x", False))
+        self.assertIsNone(audit_mod._rule_verdict("[!]", "x", False))
+
     def test_gitignore_data_outside_git(self):
         root = self.make("small", git_repo=False)
         self.assertLacks(audit(root), "GITIGNORE_DATA")

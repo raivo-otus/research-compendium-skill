@@ -281,7 +281,7 @@ supported platforms; see the next section for what has run where.
   pipeline, notebooks, audit, the container image. All passed on x86_64 Linux
   on 2026-12-02 ([results](tests/evals/RESULTS.md#end-to-end-run-local)).
 - **Agent evals** (`tests/evals/`): 8 prompts, graded by hand, with and
-  without the skill: 8/8 with it, 5/8 without
+  without the skill: 8/8 with it, 4/8 without
   ([results](tests/evals/RESULTS.md)).
 - **Not yet run**: the repository's CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
   has not run on GitHub. It is the test of record for macOS (the environments

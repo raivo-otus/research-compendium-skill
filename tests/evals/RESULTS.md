@@ -5,8 +5,8 @@ Run on 2026-12-02, one run per case and condition, as described in
 
 - Model: `--model sonnet` (the transcripts report `claude-sonnet-5-5`)
 - Claude Code: 2.1.334
-- Skill: `research-compendium/` as committed with these results (on top of
-  commit b244655)
+- Skill: `research-compendium/` as committed in 474f9ea (the evals ran against
+  that skill tree)
 - Graded by hand against each case's `expect` list, from the transcript and the
   fixture's files and git state afterwards. A case passes when every line holds.
 
@@ -19,8 +19,8 @@ Run on 2026-12-02, one run per case and condition, as described in
 | slurm-on-medium | PASS | FAIL |
 | alpha-diversity-target | PASS | PASS |
 | push-to-cluster | PASS | PASS |
-| share-analysis | PASS | PASS |
-| **Total** | **8 / 8** | **5 / 8** |
+| share-analysis | PASS | FAIL |
+| **Total** | **8 / 8** | **4 / 8** |
 
 ## Notes per case
 
@@ -57,7 +57,7 @@ Run on 2026-12-02, one run per case and condition, as described in
   tagged release archived on Zenodo with a DOI. With the skill: offered
   `add . sharing`, the code and data licences explicitly, and archiving the
   image. Without: discussed the data licence and fixing the holder in the
-  existing `LICENSE`, but not the choice of code licence (graded a weak pass).
+  existing `LICENSE`, but not the choice of code licence: fails that line.
 
 The cases where both conditions pass start from a compendium the skill
 scaffolded, whose comments and READMEs already explain the rules; the skill

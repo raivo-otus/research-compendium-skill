@@ -529,10 +529,13 @@ def _rule_verdict(rule: str, rel: str, is_dir: bool) -> Optional[bool]:
         if not is_dir:
             return None
         rule = rule.rstrip("/")
-    if "/" in rule:  # anchored to the .gitignore's folder
-        hit = re.fullmatch(_glob_regex(rule.lstrip("/")), rel) is not None
-    else:  # a name, at any depth
-        hit = re.fullmatch(_glob_regex(rule), rel.rsplit("/", 1)[-1]) is not None
+    try:
+        if "/" in rule:  # anchored to the .gitignore's folder
+            hit = re.fullmatch(_glob_regex(rule.lstrip("/")), rel) is not None
+        else:  # a name, at any depth
+            hit = re.fullmatch(_glob_regex(rule), rel.rsplit("/", 1)[-1]) is not None
+    except re.error:  # git ignores a pattern it cannot parse
+        return None
     return (not negated) if hit else None
 
 

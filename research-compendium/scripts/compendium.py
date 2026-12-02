@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -66,7 +67,7 @@ def cmd_new(args: argparse.Namespace) -> int:
             print("exists: %s" % p)
         return _error("%d path(s) above already exist in %s; nothing was written. "
                       "Move them away or choose another directory." % (len(e.paths), root))
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         return _error(str(e))
     for p in created:
         rel = p.relative_to(root).as_posix()
@@ -93,7 +94,7 @@ def cmd_grow(args: argparse.Namespace) -> int:
     try:
         res = grow_mod.grow(root, args.to)
     except (ValueError, OSError) as e:  # MissingLayer is a ValueError
-        return _error(str(e))
+        return _error(_encoding_problem(root / "DESCRIPTION", "grow") or str(e))
     for p in res.added:
         print("added %s" % p.relative_to(root).as_posix())
     for p in res.skipped:
@@ -112,7 +113,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     try:
         res = addons_mod.add_addon(root, args.addon, profile=args.profile)
     except (ValueError, OSError) as e:  # MissingLayer is a ValueError
-        return _error(str(e))
+        return _error(_encoding_problem(root / "DESCRIPTION", "add") or str(e))
     for p in res.added:
         print("added %s" % p.relative_to(root).as_posix())
     for p in res.skipped:
@@ -123,26 +124,38 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _encoding_problem(desc: Path, command: str) -> Optional[str]:
+    """The refusal text when DESCRIPTION is not UTF-8 text (a declared latin1
+    Encoding included), None when it reads fine or cannot be read."""
+    convert = ("Convert it to UTF-8 first, for example with iconv -f latin1 -t utf-8 "
+               "DESCRIPTION > DESCRIPTION.utf8, move that over DESCRIPTION, set Encoding: "
+               "UTF-8, and run %s again." % command)
+    try:
+        raw = Path(desc).read_bytes()
+    except OSError:
+        return None
+    if description.declares_latin1(raw):
+        return "%s declares a latin1 Encoding; %s changed nothing. %s" % (desc, command, convert)
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "%s is not UTF-8 text; %s changed nothing. %s" % (desc, command, convert)
+    return None
+
+
 def cmd_adopt(args: argparse.Namespace) -> int:
     root = Path(args.path)
     desc = root / "DESCRIPTION"
     if not desc.is_file():
         return _error("%s has no DESCRIPTION; adopt records the size of a project that has "
                       "one. Create it first (Package, Title, Imports, Suggests, ...)." % root)
-    convert = ("Convert it to UTF-8 first, for example with iconv -f latin1 -t utf-8 "
-               "DESCRIPTION > DESCRIPTION.utf8, move that over DESCRIPTION, set Encoding: "
-               "UTF-8, and run adopt again.")
     try:
-        raw = desc.read_bytes()
         # adopt rewrites DESCRIPTION as UTF-8, so it never touches a file in
         # another encoding (R37).
-        if description.declares_latin1(raw):
-            return _error("%s declares a latin1 Encoding; adopt changed nothing. %s"
-                          % (desc, convert))
-        raw.decode("utf-8")
+        problem = _encoding_problem(desc, "adopt")
+        if problem:
+            return _error(problem)
         description.set_size(desc, args.size)
-    except UnicodeDecodeError:
-        return _error("%s is not UTF-8 text; adopt changed nothing. %s" % (desc, convert))
     except (OSError, ValueError) as e:
         return _error("%s; adopt changed nothing." % e)
     print("%s: %s written to %s" % (description.SIZE_FIELD, args.size, desc))
@@ -186,7 +199,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 
 def _quote(s: str) -> str:
-    return "'%s'" % s.replace("'", "'\\''") if any(c in s for c in " '\"$`\\") else s
+    return shlex.quote(s)
 
 
 def build_parser() -> argparse.ArgumentParser:

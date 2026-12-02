@@ -202,6 +202,22 @@ class GrowCliTest(TmpDirTest):
         self.assertIn("error:", r.stderr)
         self.assertEqual(run_cli("grow", self.root, "--to", "huge").returncode, 2)
 
+    def test_cli_grow_and_add_refuse_latin1_description(self):
+        desc = self.root / "DESCRIPTION"
+        desc.write_bytes(desc.read_bytes() + "Encoding: latin1\nNote: caf\xe9\n".encode("latin-1"))
+        before = tree(self.root)
+        content = desc.read_bytes()
+        for args in (("grow", self.root, "--to", "medium"), ("add", self.root, "sharing")):
+            with self.subTest(command=args[0]):
+                r = run_cli(*args)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("Convert it to UTF-8", r.stderr)
+                self.assertIn("declares a latin1 Encoding", r.stderr)
+                self.assertIn("%s changed nothing" % args[0], r.stderr)
+                self.assertNotIn("codec", r.stderr)
+                self.assertEqual(tree(self.root), before)
+                self.assertEqual(desc.read_bytes(), content)
+
 
 if __name__ == "__main__":
     unittest.main()

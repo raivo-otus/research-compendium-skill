@@ -76,7 +76,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-linux-logs
-          path: e2e-work/with space/logs/
+          path: |
+            e2e-work/with space/logs/
+            e2e-work/with space/results.txt
           if-no-files-found: ignore
 
   # Every stage except the image (x86_64-linux only, which needs a Linux
@@ -94,5 +96,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-macos-logs
-          path: e2e-work/with space/logs/
+          path: |
+            e2e-work/with space/logs/
+            e2e-work/with space/results.txt
           if-no-files-found: ignore
