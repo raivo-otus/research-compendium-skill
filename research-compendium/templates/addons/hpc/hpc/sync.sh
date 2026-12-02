@@ -19,14 +19,16 @@
 # the local store with the cluster's; push --with-store replaces the
 # cluster's with yours, after a warning.
 #
-# Data files are left out both ways: data/, and everything in data-raw/
-# except the files git tracks there (*.R, README.md, MANIFEST*), so the
-# scripts that build data/ reach the cluster but raw data does not. A wrong
-# default could put individual-level data on a system where it may not be
-# stored, or bring it back to a laptop. Place the data on the cluster
-# yourself, as its access rules allow (SITE_DATA_DIR in hpc/site.env mounts
-# it at /work/data). --with-data copies data/ and data-raw/ completely, only
-# after a warning and only when COMPENDIUM_SYNC_DATA=yes is also set.
+# Data files are left out both ways: data/ (a folder, or a link to one on
+# scratch storage, which would otherwise be copied as a link), and
+# everything in data-raw/ except the files git tracks there (*.R,
+# README.md, MANIFEST*), so the scripts that build data/ reach the cluster
+# but raw data does not. A wrong default could put individual-level data
+# on a system where it may not be stored, or bring it back to a laptop.
+# Place the data on the cluster yourself, as its access rules allow
+# (SITE_DATA_DIR in hpc/site.env mounts it at /work/data). --with-data
+# copies data/ and data-raw/ completely, only after a warning and only when
+# COMPENDIUM_SYNC_DATA=yes is also set.
 #
 # Also always left out of the code copy:
 #   /.git/              the cluster copy is a working copy, not a clone, and
@@ -125,15 +127,33 @@ if [ "$with_data" = 0 ]; then
   # rsync applies the first rule that matches, so the files git tracks in
   # data-raw/ are let in before the rest of data-raw/ is left out.
   rules=("--include=/data-raw/*.R" --include=/data-raw/README.md
-    "--include=/data-raw/MANIFEST*" "--exclude=/data-raw/*" --exclude=/data/
+    "--include=/data-raw/MANIFEST*" "--exclude=/data-raw/*" --exclude=/data
     ${rules[@]+"${rules[@]}"})
 fi
 
 run() {
   if [ "$dry_run" = 1 ]; then compendium_show "$@"; else "$@"; fi
 }
+# rsync implementations differ: macOS ships openrsync as /usr/bin/rsync
+# (since macOS 15.4), which has every option used here, but other builds of
+# openrsync lack --update. Try the options on two empty folders first, so a
+# missing one stops the script before anything is copied.
+check_rsync() {
+  local probe err
+  probe=$(mktemp -d "${TMPDIR:-/tmp}/sync.XXXXXX")
+  mkdir "$probe/from" "$probe/to"
+  if ! err=$(rsync -a --update --delete ${rules[@]+"${rules[@]}"} \
+    "$probe/from/" "$probe/to/" 2>&1); then
+    rm -rf "$probe"
+    die "this rsync ($(rsync --version 2>&1 | head -n 1)) cannot run the options" \
+      "hpc/sync.sh uses (-a --update --delete --include --exclude): ${err%%$'\n'*}." \
+      "Use rsync 3 instead, for example: nix shell nixpkgs#rsync --command bash hpc/sync.sh ..."
+  fi
+  rm -rf "$probe"
+}
 if [ "$dry_run" = 0 ]; then
   command -v rsync >/dev/null 2>&1 || die "rsync not found"
+  check_rsync
 fi
 
 remote=$SITE_HOST:$SITE_REMOTE_DIR

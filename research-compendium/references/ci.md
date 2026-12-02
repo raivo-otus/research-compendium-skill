@@ -56,8 +56,11 @@ shorten runs; none is configured or tested here.
 The workflow's steps were run locally, in order, with `bash --noprofile
 --norc -eo pipefail` (as Actions runs them), an empty `NIX_PATH` and
 `NIX_BUILD_SHELL=bash`: every step passed on a large scaffold with all add-ons
-and on a small one. It had not yet run on GitHub's own runners when this was
-written.
+and on a small one. The skill repository's end-to-end script runs the same
+commands (shell, synthetic data, tests, pipeline, notebooks) on every size,
+the demos and a compendium grown from small to large; it passed on x86_64
+Linux on 2026-12-02. Neither this workflow nor the skill repository's own CI
+(which adds macOS) had run on GitHub's runners when this was written.
 
 ## Reproducing a CI failure locally
 

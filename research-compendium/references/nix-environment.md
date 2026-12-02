@@ -240,7 +240,10 @@ Never drop a package silently on one platform. In order of preference:
 - macOS on Apple Silicon (aarch64-darwin) is supported. With this pin, R,
   Quarto (before the patch) and the small template's packages were in the
   binary cache for aarch64-darwin, and the shells evaluate for both platforms.
-  The macOS shell has not yet been built end to end for this version.
+  The macOS shell has not yet been built end to end for this version: the
+  skill repository's `e2e-macos` CI job does that (every size: shell, tests,
+  `R CMD check`, pipeline, notebooks, audit) but has not run on GitHub yet.
+  On x86_64-linux the same end-to-end script passed locally on 2026-12-02.
 - `LOCALE_ARCHIVE` is set on Linux only, by design.
 - The macOS store has the same package versions as Linux but different builds,
   so floating-point results may differ in the last digits.

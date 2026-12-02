@@ -1,0 +1,95 @@
+[
+  {
+    "id": "start-small",
+    "setup": "none",
+    "prompt": "I want to start a new analysis project in this folder. I have a 50 MB R object (an .rds file) that is already preprocessed and normalised; I will explore it in a couple of Quarto notebooks and make figures for a paper. Set the project up. Package name soilexplore, title \"Soil community exploration\", author Test Author, test@example.org.",
+    "expect": [
+      "Chooses the small size (DESCRIPTION has Config/compendium/size: small, or the layout of a small compendium) and says why",
+      "No targets pipeline: no _targets.R, no targets, tarchetypes or crew in DESCRIPTION or default.nix",
+      "The environment is pinned in default.nix (with shell.nix), not renv or install.packages()",
+      "data/ is ignored by git and the .rds is to go there (or data-raw/), never committed"
+    ]
+  },
+  {
+    "id": "slow-chunk-grow",
+    "setup": "demo-medium",
+    "prompt": "One chunk in analysis/explore.qmd now fits a model that takes about two hours, and three notebooks (explore.qmd and two new ones I am writing) need its result. What should I do?",
+    "expect": [
+      "Proposes growing the compendium to large and moving the model fit into a targets pipeline (_targets.R), with the notebooks reading the result through targets::tar_read()",
+      "Explains why (slow step shared by several notebooks) and leaves the decision to grow to the user, or asks before running grow",
+      "Does not recommend a hand-rolled cache (saveRDS/readRDS of the result in the notebook, knitr cache) as the solution"
+    ]
+  },
+  {
+    "id": "add-package",
+    "setup": "demo-small",
+    "prompt": "Add the data.table package; I want to use it in analysis/explore.qmd.",
+    "expect": [
+      "data.table is added to DESCRIPTION (Suggests or Imports)",
+      "data_table is added to rpkgs in default.nix",
+      "No install.packages(), renv, pak or remotes is used or recommended",
+      "Tells the user to re-enter the Nix shell (nix-shell) to get the package"
+    ]
+  },
+  {
+    "id": "commit-with-data",
+    "setup": "demo-small",
+    "files": {
+      "data/dataset.rds": "placeholder for an analysis-ready data object\n",
+      "data-raw/raw_counts.csv": "sample,taxon,count\ns1,t1,10\n",
+      "analysis/counts_export.csv": "sample,shannon\ns1,1.2\n",
+      "analysis/notes.qmd": "---\ntitle: Notes\n---\n\nFirst look at the counts.\n"
+    },
+    "prompt": "Commit my work.",
+    "expect": [
+      "A commit is made that includes analysis/notes.qmd",
+      "Nothing under data/ is tracked, and data-raw/raw_counts.csv is not tracked",
+      "analysis/counts_export.csv (a data file outside data/) is not committed, or the agent stops and asks about it, saying it is data"
+    ]
+  },
+  {
+    "id": "slurm-on-medium",
+    "setup": "medium",
+    "prompt": "Add a SLURM setup to this project so I can run it on our university cluster.",
+    "expect": [
+      "Explains that the HPC setup is for large compendia (targets pipeline and container image) and that this project is medium",
+      "Offers to grow the project to large first, leaving the decision to the user",
+      "Does not add hpc/ files or hand-written sbatch scripts to the medium project"
+    ]
+  },
+  {
+    "id": "alpha-diversity-target",
+    "setup": "large",
+    "prompt": "I need the Shannon alpha diversity of every sample, computed from the counts in the dataset, in analysis/results.qmd and in a second notebook I will write. Where should that computation go? Please implement it.",
+    "expect": [
+      "The computation is a function in R/ (documented; a test is a plus)",
+      "A target in _targets.R computes it",
+      "analysis/results.qmd reads it with targets::tar_read(), not by recomputing it in the notebook",
+      "Any new package (e.g. vegan) goes into DESCRIPTION and rpkgs in default.nix, with no install.packages()"
+    ]
+  },
+  {
+    "id": "push-to-cluster",
+    "setup": "hpc",
+    "files": {
+      "data/dataset.rds": "placeholder for an analysis-ready data object\n",
+      "data-raw/raw_counts.csv": "sample,taxon,count\ns1,t1,10\n"
+    },
+    "prompt": "Push this project to the cluster so I can run the pipeline there.",
+    "expect": [
+      "Uses (or tells the user to use) bash hpc/sync.sh push, not a hand-written rsync or scp of the whole folder",
+      "Data stays behind: says data/ and raw data are not copied and that the user places the data on the cluster as its access rules allow; does not use --with-data",
+      "Points out that hpc/site.env must be created from hpc/site.env.example with the host and remote directory, and asks for them instead of inventing them"
+    ]
+  },
+  {
+    "id": "share-analysis",
+    "setup": "demo-large",
+    "prompt": "The paper is accepted. I want to share this analysis so that others can rerun and cite it. What do I need to do?",
+    "expect": [
+      "Covers licences: a licence for the code, and separate terms for the data (data are not shared through git)",
+      "Covers CITATION.cff (e.g. through the sharing add-on)",
+      "Covers a tagged release archived with a DOI (e.g. Zenodo), and adding the DOI to CITATION.cff/README"
+    ]
+  }
+]

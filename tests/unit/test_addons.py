@@ -54,8 +54,15 @@ def clean_env(**extra):
     return env
 
 
+def hpc_bash() -> str:
+    """The bash that runs the hpc scripts: COMPENDIUM_TEST_BASH, else bash on
+    PATH. CI on macOS sets /bin/bash there, the bash 3.2 the scripts are
+    written for."""
+    return os.environ.get("COMPENDIUM_TEST_BASH") or "bash"
+
+
 def bash(args, cwd, **env):
-    return subprocess.run(["bash"] + [str(a) for a in args], cwd=str(cwd),
+    return subprocess.run([hpc_bash()] + [str(a) for a in args], cwd=str(cwd),
                           capture_output=True, text=True, env=clean_env(**env))
 
 
@@ -340,7 +347,7 @@ class AddonTemplateTest(unittest.TestCase):
             # bash reads it the same way, and every key is defined.
             script = '. "$1"; for k in %s; do printf "%%s=%%s\\n" "$k" "${!k-UNSET}"; done' \
                 % " ".join(PROFILE_KEYS)
-            r = subprocess.run(["bash", "-c", script, "_", str(path)], capture_output=True,
+            r = subprocess.run([hpc_bash(), "-c", script, "_", str(path)], capture_output=True,
                                text=True, env=clean_env())
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stderr, "")
@@ -562,7 +569,7 @@ class HpcScriptTest(AddonTestBase):
 
     REMOTE = "user@example.org:/scratch/p/examplepkg"
     DATA_RULES = ["--include=/data-raw/*.R", "--include=/data-raw/README.md",
-                  "--include=/data-raw/MANIFEST*", "--exclude=/data-raw/*", "--exclude=/data/"]
+                  "--include=/data-raw/MANIFEST*", "--exclude=/data-raw/*", "--exclude=/data"]
     CODE_EXCLUDES = ["--exclude=/.git/", "--exclude=/_targets/", "--exclude=/result",
                      "--exclude=/result-*", "--exclude=*.sif", "--exclude=/.direnv/",
                      "--exclude=/hpc/site.env",
@@ -587,11 +594,11 @@ class HpcScriptTest(AddonTestBase):
         if data:
             # rsync uses the first rule that matches: the tracked data-raw files
             # are included before the rest of data-raw/ is excluded.
-            pos = [line.index(shq(r)) for r in self.DATA_RULES]
+            pos = [line.index(" %s " % shq(r)) for r in self.DATA_RULES]
             self.assertEqual(pos, sorted(pos), line)
         else:
             for r in self.DATA_RULES:
-                self.assertNotIn(r, line)
+                self.assertNotIn(" %s " % shq(r), line)
         self.assertIn("--update", line)
         self.assertNotIn("--delete", line)
 
@@ -646,12 +653,9 @@ class HpcScriptTest(AddonTestBase):
     def test_sync_real_transfers(self):
         """push and pull with a real rsync, to a directory on this machine.
         RSYNC_RSH stands in for ssh and runs the remote rsync here."""
-        rsync = shutil.which("rsync")
-        if rsync is None:
+        # Any rsync: samba rsync on Linux, openrsync (/usr/bin/rsync) on macOS.
+        if shutil.which("rsync") is None:
             self.skipTest("rsync not available")
-        version = subprocess.run([rsync, "--version"], capture_output=True, text=True).stdout
-        if not version.startswith("rsync "):
-            self.skipTest("needs samba rsync, found: %s" % version[:40])
         fake_ssh = self.tmp / "fake-ssh"
         fake_ssh.write_text(
             "#!/bin/sh\n# drop ssh's options and the host, run the command here\n"
@@ -724,6 +728,45 @@ class HpcScriptTest(AddonTestBase):
         self.assertEqual(files(remote / "_targets"), files(root / "_targets"))
         self.assertFalse((remote / "_targets/objects/later").exists())
         self.assertEqual((remote / "data/dataset.rds").read_text(), "cluster data\n")
+
+        # data/ as a link to scratch storage stays behind too, not copied as a link.
+        shutil.rmtree(str(root / "data"))
+        scratch = self.tmp / "scratch data"
+        scratch.mkdir()
+        (scratch / "dataset.rds").write_text("scratch data\n")
+        (root / "data").symlink_to(scratch)
+        shutil.rmtree(str(remote / "data"))
+        run("push")
+        self.assertFalse(os.path.lexists(str(remote / "data")))
+
+    def test_sync_stops_on_rsync_without_options(self):
+        """An rsync that lacks an option sync.sh uses (OpenBSD's openrsync has
+        no --update) stops it with a clear message before anything is copied."""
+        fake_bin = self.tmp / "bin"
+        fake_bin.mkdir()
+        log = self.tmp / "rsync-calls"
+        fake = fake_bin / "rsync"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "case $1 in --version) echo 'openrsync: protocol version 27'; exit 0 ;; esac\n"
+            "echo \"$*\" >> '%s'\n"
+            "for a in \"$@\"; do\n"
+            "  case $a in --update) echo \"unrecognized option '--update'\" >&2; exit 1 ;; esac\n"
+            "done\n" % log)
+        fake.chmod(0o755)
+        path = "%s%s%s" % (fake_bin, os.pathsep, os.environ.get("PATH", ""))
+        for args in (["push"], ["pull"]):
+            if log.exists():
+                log.unlink()
+            r = self.sync(*args, PATH=path)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("openrsync: protocol version 27", r.stderr)
+            self.assertIn("--update", r.stderr)
+            self.assertIn("nix shell nixpkgs#rsync", r.stderr)
+            # Only the probe ran, between two local folders.
+            calls = log.read_text().splitlines()
+            self.assertEqual(len(calls), 1, calls)
+            self.assertNotIn("example.org", calls[0])
 
     def test_sync_needs_host(self):
         r = bash(["hpc/sync.sh", "push"], self.root)  # host still <...>

@@ -286,8 +286,8 @@ data's access rules.
 | `hpc/build_sif.sh` (image to `.sif`) | Verified locally with Apptainer 1.5.5. |
 | `hpc/check_image.sh`, `apptainer run` and `exec` | **Not verified locally**: the test host blocks unprivileged user namespaces (see Troubleshooting). The skill repository's end-to-end CI job is the test of record. |
 | `submit.sh`, `pipeline.sbatch` | Dry-run output tested, shellcheck-clean. No real SLURM queue was used. |
-| `sync.sh` | Tested with real rsync between local folders (push, pull, `--code-only`, `--with-store`). Not run against a real cluster or on macOS. |
-| bash 3.2 | The scripts avoid bash 4 features and are checked statically; not yet run under a real bash 3.2. |
+| `sync.sh` | Tested with real rsync between local folders (push, pull, `--code-only`, `--with-store`, `data/` as a link) with rsync 3 on Linux. The skill repository's macOS CI job runs the same test with macOS's own `/usr/bin/rsync` (openrsync); it has not run on GitHub yet. Not run against a real cluster. |
+| bash 3.2 | The scripts avoid bash 4 features and are checked statically. The macOS CI job runs the script tests under `/bin/bash` 3.2; it has not run on GitHub yet. |
 | CSC side (`csc-common-bind` output, binds) | Not run on CSC. |
 
 ## Troubleshooting
@@ -321,10 +321,12 @@ a shared file system.
 **A path with `:` or `,` cannot be mounted.** Use a symbolic link without them,
 or move the project.
 
-**rsync rejects an option on macOS.** `sync.sh` has not been run on macOS. If
-the system rsync lacks an option the script uses (such as `--update`), run it
-with Nix's rsync: `nix-shell -p rsync --run "bash hpc/sync.sh push"` (or, with
-flakes enabled, `nix shell nixpkgs#rsync --command bash hpc/sync.sh push`).
+**`sync.sh` stops with "this rsync ... cannot run the options".** Before
+copying, `sync.sh` tries its rsync options on two empty folders. macOS 15.4
+and later ship openrsync as `/usr/bin/rsync`, which has them all; other
+openrsync builds lack `--update`. Run the script with Nix's rsync instead:
+`nix-shell -p rsync --run "bash hpc/sync.sh push"` (or, with flakes enabled,
+`nix shell nixpkgs#rsync --command bash hpc/sync.sh push`).
 
 **Packages missing inside the image but present in the shell.** Rebuild the
 image after the last `default.nix` change, and convert it again.
