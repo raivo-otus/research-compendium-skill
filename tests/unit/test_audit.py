@@ -1250,9 +1250,13 @@ class CliTest(AuditTest):
 
     def test_non_utf8_tracked_name_in_text_output(self):
         root = self.make("small")
-        name = os.fsdecode(b"caf\xe9.rds")
-        (root / "data" / name).write_bytes(b"x")
-        git(root, "add", "-f", "data")
+        # Straight into the index: macOS refuses to create a file with such a
+        # name, but a repository made elsewhere can still track one.
+        (root / "data" / "x.rds").write_bytes(b"x")
+        blob = git(root, "hash-object", "-w", "data/x.rds").strip()
+        (root / "data" / "x.rds").unlink()
+        git(root, "update-index", "--add", "--cacheinfo",
+            "100644,%s,data/%s" % (blob, os.fsdecode(b"caf\xe9.rds")))
         r = run_cli("audit", root)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
