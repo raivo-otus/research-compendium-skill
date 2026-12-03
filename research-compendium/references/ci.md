@@ -92,7 +92,10 @@ Possible additions, each a deliberate choice:
   scaffolds pass with no NOTEs when DESCRIPTION has a maintainer e-mail.
 - **A macOS job** (`macos-latest`, Apple Silicon) to check the environment on
   both supported platforms. install-nix-action v32 supports aarch64-darwin
-  (not x86_64-darwin).
+  (not x86_64-darwin). Drop `NIX_BUILD_SHELL: bash` there: macOS's bash is 3.2,
+  which nixpkgs refuses. Add a step after the Nix install that uses the pinned
+  bash instead:
+  `echo "NIX_BUILD_SHELL=$(nix-build default.nix -A pkgs.bashInteractive --no-out-link)/bin/bash" >> "$GITHUB_ENV"`.
 - **The image** (`nix-build container.nix`) on Linux, to catch image-only
   failures. It is large; consider building it only on tags.
 

@@ -16,6 +16,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.9", "3.12"]
+        # ubuntu-latest is 26.04, for which setup-python has no Python 3.9.
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -71,6 +78,8 @@ jobs:
         run: bash tests/e2e/run.sh
         env:
           E2E_APPTAINER: "1"
+          # The runner's bash, as in the ci add-on's workflow.
+          NIX_BUILD_SHELL: bash
       - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@v7

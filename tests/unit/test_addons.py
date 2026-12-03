@@ -474,8 +474,10 @@ class HpcScriptTest(AddonTestBase):
 
     def setUp(self):
         super().setUp()
+        # The scripts print the physical path; macOS's temporary directory is
+        # behind a symbolic link (/var -> /private/var).
         self.root = self.new(*LARGE_NEW, "--addons", "hpc", "--profile", "csc",
-                             name=self.project_name)
+                             name=self.project_name).resolve()
         shutil.copy(self.root / "hpc/site.env.example", self.root / "hpc/site.env")
 
     def set_site(self, **values):

@@ -95,11 +95,6 @@ if [ "$os" = Linux ] || [ "${E2E_CONTAINER:-0}" = 1 ]; then container_on=1; fi
 apptainer_on=0
 if [ "$os" = Linux ] && [ "${E2E_APPTAINER:-0}" = 1 ]; then apptainer_on=1; fi
 
-# default.nix fetches its own pinned nixpkgs; without <nixpkgs> on NIX_PATH
-# nix-shell would print an error trace looking for an interactive bash (as in
-# the ci add-on's workflow).
-export NIX_BUILD_SHELL=${NIX_BUILD_SHELL:-bash}
-
 # git without the user's identity, signing or hooks.
 git_() {
   git -c user.name=e2e -c user.email=e2e@example.org -c commit.gpgsign=false \
@@ -108,8 +103,19 @@ git_() {
 
 # in_shell DIR COMMAND: run COMMAND in the project's Nix shell. COMMAND gets
 # paths through exported variables, never spliced into the string.
+# The shell runs in the bash of the project's pinned nixpkgs: without
+# <nixpkgs> on NIX_PATH nix-shell takes the machine's bash, and nixpkgs
+# refuses macOS's bash 3.2. NIX_BUILD_SHELL, when set, overrides it.
 in_shell() {
-  (cd "$1" && nix-shell --run "$2")
+  local bash_dir
+  (
+    cd "$1" || exit
+    if [ -z "${NIX_BUILD_SHELL:-}" ]; then
+      bash_dir=$(nix-build default.nix -A pkgs.bashInteractive --no-out-link) || exit
+      export NIX_BUILD_SHELL=$bash_dir/bin/bash
+    fi
+    nix-shell --run "$2"
+  )
 }
 
 # --- scenario properties ----------------------------------------------------
